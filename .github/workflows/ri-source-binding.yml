@@ -58,7 +58,8 @@ jobs:
       - name: Preserve historical source and exact reviewed candidate scope
         run: |
           python tools/check_rc02a_scope.py
-          python tools/check_ri03_scope.py
+          git fetch --no-tags --depth=1 origin d624b326da817ded9a955913eb6175a0e26f5cd4
+          python tools/check_ri03_scope.py --end d624b326da817ded9a955913eb6175a0e26f5cd4
       - name: Build and install COG and RI wheels into a clean environment
         run: |
           mkdir -p /tmp/cog-ri03-wheels

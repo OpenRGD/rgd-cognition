@@ -1,0 +1,67 @@
+name: COG M2.1A stored grounding conformance
+on:
+  push:
+    branches: [main, 'feat/**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cog-m21a-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  conformance:
+    name: m21a-grounding-py${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.12']
+    env:
+      RI_CHECKOUT: ${{ github.workspace }}/.upstream/ri
+      CONSOLE_CHECKOUT: ${{ github.workspace }}/.upstream/console
+      CORE_B_CHECKOUT: ${{ github.workspace }}/.upstream/core-b
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: OpenRGD/rgd-reality-ingress
+          ref: 30a10bd123e4b8d88a5faae26a5254b4d16cdf4e
+          path: .upstream/ri
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: OpenRGD/rgd-console
+          ref: b331dd32415eeda0d107676920a6dea91170cc4f
+          path: .upstream/console
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: OpenRGD/openrgd
+          ref: 55a034ceb1cdaab8bed6848fcdde85c9436bc9e0
+          path: .upstream/core-b
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Verify owner revisions and install reviewed dependencies
+        run: |
+          test "$(git -C "$RI_CHECKOUT" rev-parse HEAD)" = 30a10bd123e4b8d88a5faae26a5254b4d16cdf4e
+          test "$(git -C "$CONSOLE_CHECKOUT" rev-parse HEAD)" = b331dd32415eeda0d107676920a6dea91170cc4f
+          test "$(git -C "$CORE_B_CHECKOUT" rev-parse HEAD)" = 55a034ceb1cdaab8bed6848fcdde85c9436bc9e0
+          python -m pip install -r requirements-ci.txt
+          python -m pip install --no-build-isolation --no-deps -e . -e "$RI_CHECKOUT"
+          python -m pip check
+      - name: Run actual RI owner harness with existing COG and Core-B
+        run: |
+          python -m unittest discover -s tests_m2 -v
+          python -O -m unittest discover -s tests_m2 -v
+      - name: Preserve original and exact successor scope
+        run: |
+          git fetch --no-tags --depth=1 origin d624b326da817ded9a955913eb6175a0e26f5cd4
+          python tools/check_ri03_scope.py --end d624b326da817ded9a955913eb6175a0e26f5cd4
+          python tools/check_release_scope.py
+          python tools/check_m21a_scope.py
