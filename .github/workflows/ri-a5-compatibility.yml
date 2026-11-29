@@ -1,0 +1,90 @@
+name: COG RI-04 explicit IMU a5 compatibility
+on:
+  push:
+    branches: [main, 'feat/**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cog-ri04-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  conformance:
+    name: ri04-a5-py${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.12']
+    env:
+      RI_CHECKOUT: ${{ github.workspace }}/.upstream/ri
+      CONSOLE_CHECKOUT: ${{ github.workspace }}/.upstream/console
+      CORE_B_CHECKOUT: ${{ github.workspace }}/.upstream/core-b
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: OpenRGD/rgd-reality-ingress
+          ref: bb8a48037bd309d739b66ca36132bb2e6b288b38
+          path: .upstream/ri
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: OpenRGD/rgd-console
+          ref: b331dd32415eeda0d107676920a6dea91170cc4f
+          path: .upstream/console
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: OpenRGD/openrgd
+          ref: 55a034ceb1cdaab8bed6848fcdde85c9436bc9e0
+          path: .upstream/core-b
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Verify owner revisions and install reviewed dependencies
+        run: |
+          test "$(git -C "$RI_CHECKOUT" rev-parse HEAD)" = bb8a48037bd309d739b66ca36132bb2e6b288b38
+          test "$(git -C "$CONSOLE_CHECKOUT" rev-parse HEAD)" = b331dd32415eeda0d107676920a6dea91170cc4f
+          test "$(git -C "$CORE_B_CHECKOUT" rev-parse HEAD)" = 55a034ceb1cdaab8bed6848fcdde85c9436bc9e0
+          python -m pip install -r requirements-ci.txt
+          python -m pip install --no-build-isolation --no-deps -e . -e "$RI_CHECKOUT"
+          python -m pip check
+      - name: Actual successor RI stored evidence and existing COG association
+        run: |
+          python -m unittest discover -s tests_ri04 -v
+          python -O -m unittest discover -s tests_ri04 -v
+      - name: Verify historical and successor source scopes
+        run: |
+          python tools/check_m21a_scope.py --end 95595a1786b451d94c86d9f453aadb238ec33833
+          python tools/check_m21b_scope.py --end 8c5b6ef11e67518bc126edc92bc1bf7f4bcde046
+          python tools/check_release_scope.py
+          python tools/check_ri04_scope.py
+      - name: Build and install COG and RI wheels in a fresh environment
+        run: |
+          mkdir -p /tmp/cog-ri04-wheels
+          python -m pip wheel --no-build-isolation --no-deps . "$RI_CHECKOUT" -w /tmp/cog-ri04-wheels
+          python -m venv /tmp/cog-ri04-wheel
+          /tmp/cog-ri04-wheel/bin/python -m pip install -r requirements-ci.txt
+          /tmp/cog-ri04-wheel/bin/python -m pip install --no-index --no-deps /tmp/cog-ri04-wheels/*.whl
+          /tmp/cog-ri04-wheel/bin/python -m pip check
+      - name: Run installed wheel conformance outside checkout
+        run: |
+          cd /tmp
+          env -u PYTHONPATH /tmp/cog-ri04-wheel/bin/python - <<'PY'
+          import os
+          from pathlib import Path
+          import rgd_cognition, reality_ingress
+          checkout = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+          for package in (rgd_cognition, reality_ingress):
+              location = Path(package.__file__).resolve()
+              if checkout in location.parents:
+                  raise SystemExit("RI04_PACKAGE_RESOLVED_TO_SOURCE_CHECKOUT")
+          print("RI04_CLEAN_INSTALLED_WHEELS_VERIFIED")
+          PY
+          env -u PYTHONPATH /tmp/cog-ri04-wheel/bin/python -m unittest discover -s "$GITHUB_WORKSPACE/tests_ri04" -v
