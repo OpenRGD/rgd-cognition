@@ -41,6 +41,10 @@
     "docs/COG-RI-03.md",
     "docs/handoffs/COG-RI-03-SOURCE-RECONCILIATION.md",
     ".github/workflows/ri-source-binding.yml",
-    "tools/check_ri03_scope.py"
+    "tools/check_ri03_scope.py",
+    "tests_m2/test_stored_grounding.py",
+    "docs/COG-M2-1A-STORED-GROUNDING.md",
+    ".github/workflows/m21a-stored-grounding.yml",
+    "tools/check_m21a_scope.py"
   ]
 }
