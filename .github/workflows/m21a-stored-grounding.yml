@@ -64,4 +64,4 @@ jobs:
           git fetch --no-tags --depth=1 origin d624b326da817ded9a955913eb6175a0e26f5cd4
           python tools/check_ri03_scope.py --end d624b326da817ded9a955913eb6175a0e26f5cd4
           python tools/check_release_scope.py
-          python tools/check_m21a_scope.py
+          python tools/check_m21a_scope.py --end 95595a1786b451d94c86d9f453aadb238ec33833

@@ -45,6 +45,10 @@
     "tests_m2/test_stored_grounding.py",
     "docs/COG-M2-1A-STORED-GROUNDING.md",
     ".github/workflows/m21a-stored-grounding.yml",
-    "tools/check_m21a_scope.py"
+    "tools/check_m21a_scope.py",
+    "tests_m2_live/test_live_boundary.py",
+    "docs/COG-M2-1B-LIVE-HANDOFF.md",
+    ".github/workflows/m21b-live-boundary.yml",
+    "tools/check_m21b_scope.py"
   ]
 }
