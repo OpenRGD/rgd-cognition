@@ -64,7 +64,7 @@ jobs:
           python tools/check_m21a_scope.py --end 95595a1786b451d94c86d9f453aadb238ec33833
           python tools/check_m21b_scope.py --end 8c5b6ef11e67518bc126edc92bc1bf7f4bcde046
           python tools/check_release_scope.py
-          python tools/check_ri04_scope.py
+          python tools/check_ri04_scope.py --end 99132874426718c6a42ca392573bc8e74d558a7b
       - name: Build and install COG and RI wheels in a fresh environment
         run: |
           mkdir -p /tmp/cog-ri04-wheels
