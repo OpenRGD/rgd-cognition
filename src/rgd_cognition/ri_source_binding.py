@@ -21,12 +21,15 @@ from .ri_observation_ref import RIReferenceConsumer
 CONSOLE_REVIEW_COMMIT = "b331dd32415eeda0d107676920a6dea91170cc4f"
 CONSOLE_MATCHER_BLOB = "34710eba7cecf0235cd2651edd286f5ac79a41fe"
 RI_ACCESS_REVIEW_COMMIT = "3b9a9c2e6d7f69aae3dde1e690fc3c90562a1f43"
+RI_IMU_COMPAT_02_REVIEW_COMMIT = "bb8a48037bd309d739b66ca36132bb2e6b288b38"
 MAX_SOURCE_BYTES = 4096
 MAX_NATIVE_U64 = (1 << 64) - 1
 SOURCE_PRODUCERS = frozenset({
     "paky-01/imu_publish.py:IMU-RI-01-candidate",
     "rgd-imu/0.1.0a4:IMU-FOUNDATION-01D-candidate",
 })
+IMU_A5_PRODUCER = "rgd-imu/0.1.0a5:IMU-FOUNDATION-01D-candidate"
+RI04_SOURCE_PRODUCERS = SOURCE_PRODUCERS | frozenset({IMU_A5_PRODUCER})
 
 
 class SourceBindingError(ValueError):
@@ -43,12 +46,19 @@ class SourceBindingPolicy:
     source_binding: SourceBinding
     enabled: bool = False
     max_records: int = 64
+    # Trusted host selects a reviewed compatibility profile, not an
+    # authentication proof of the installed RI reader. Legacy is the default.
+    ri_access_review_commit: str = RI_ACCESS_REVIEW_COMMIT
 
     def __post_init__(self):
         _require(type(self.source_binding) is SourceBinding,
                  "SOURCE_BINDING_REQUIRED")
         _require(type(self.enabled) is bool and type(self.max_records) is int
                  and 1 <= self.max_records <= 64, "INVALID_SOURCE_POLICY")
+        _require(type(self.ri_access_review_commit) is str and
+                 self.ri_access_review_commit in (RI_ACCESS_REVIEW_COMMIT,
+                                                   RI_IMU_COMPAT_02_REVIEW_COMMIT),
+                 "UNREVIEWED_RI_ACCESS_PROFILE")
 
 
 class SourceOwnedIMUBinder:
@@ -95,6 +105,13 @@ class SourceOwnedIMUBinder:
             _require(not self._closed, "SOURCE_BINDER_CLOSED")
             _require(self.policy.enabled, "SOURCE_BINDER_DISABLED")
             rp = self.ri_consumer.policy
+            ri04 = self.policy.ri_access_review_commit == RI_IMU_COMPAT_02_REVIEW_COMMIT
+            # A06 assessments concern stored evidence only. A same-boot
+            # assertion cannot promote this successor's archive view to FRESH.
+            if ri04:
+                _require(rp.same_boot_clock_trusted is False,
+                         "ARCHIVE_CLOCK_POLICY_REQUIRED")
+            producers = RI04_SOURCE_PRODUCERS if ri04 else SOURCE_PRODUCERS
             _require(rp.metadata_access and rp.payload_access and rp.consent,
                      "SOURCE_ACCESS_NOT_GRANTED")
             _require(type(availability) is str and availability == "AVAILABLE",
@@ -128,7 +145,7 @@ class SourceOwnedIMUBinder:
             _require(set(row) == {"schema_ref_str", "producer_str", "source",
                                  "temporal_binding", "payload"} and
                      type(row.get("producer_str")) is str and
-                     row.get("producer_str") in SOURCE_PRODUCERS,
+                     row.get("producer_str") in producers,
                      "SOURCE_PROFILE_UNSUPPORTED")
             wrapper = row.get("payload")
             _require(type(wrapper) is dict and "console_ingest_sample" in wrapper
