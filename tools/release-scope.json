@@ -53,6 +53,11 @@
     "tests_ri04/test_a5_compatibility.py",
     "docs/COG-RI-04-IMU-A5.md",
     ".github/workflows/ri-a5-compatibility.yml",
-    "tools/check_ri04_scope.py"
+    "tools/check_ri04_scope.py",
+    "src/rgd_cognition/attention_session_lab.py",
+    "tests_m2_fence/test_attention_session.py",
+    "docs/COG-M2-1B3A-SESSION-FENCING.md",
+    ".github/workflows/m21b3a-session-fencing.yml",
+    "tools/check_m21b3a_scope.py"
   ]
 }

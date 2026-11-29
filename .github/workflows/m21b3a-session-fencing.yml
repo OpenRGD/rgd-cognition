@@ -1,0 +1,76 @@
+name: COG M2.1B.3A fixture session fencing
+on:
+  push:
+    branches: [main, 'feat/**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cog-m21b3a-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  conformance:
+    name: m21b3a-fence-py${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.12']
+    env:
+      CORE_B_CHECKOUT: ${{ github.workspace }}/.upstream/core-b
+      RGD_CORE_CHECKOUT: ${{ github.workspace }}/.upstream/core
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: OpenRGD/openrgd
+          ref: afe1a831b950a4e6560f0285a0103fc4eaa343b7
+          path: .upstream/core
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: OpenRGD/openrgd
+          ref: 55a034ceb1cdaab8bed6848fcdde85c9436bc9e0
+          path: .upstream/core-b
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Verify independent pins and install reviewed dependencies
+        run: |
+          test "$(git -C .upstream/core rev-parse HEAD)" = afe1a831b950a4e6560f0285a0103fc4eaa343b7
+          test "$(git -C .upstream/core-b rev-parse HEAD)" = 55a034ceb1cdaab8bed6848fcdde85c9436bc9e0
+          python -m pip install -r requirements-ci.txt -r requirements-rgd-ci.txt
+          python -m pip install --no-build-isolation --no-deps -e .upstream/core -e .
+          python -m pip check
+      - name: Actual C1 Core-B local fixture session fencing
+        run: |
+          python -m unittest discover -s tests_m2_fence -v
+          python -O -m unittest discover -s tests_m2_fence -v
+      - name: Preserve historical and new exact scope
+        run: |
+          python tools/check_ri04_scope.py --end 99132874426718c6a42ca392573bc8e74d558a7b
+          python tools/check_release_scope.py
+          python tools/check_m21b3a_scope.py
+      - name: Build COG wheel and verify installed consumer outside checkout
+        run: |
+          python -m pip wheel --no-build-isolation --no-deps . -w /tmp/m21b3a-wheelhouse
+          python -m venv /tmp/m21b3a-wheel
+          /tmp/m21b3a-wheel/bin/python -m pip install -r requirements-ci.txt -r requirements-rgd-ci.txt
+          /tmp/m21b3a-wheel/bin/python -m pip install --no-build-isolation --no-deps "$RGD_CORE_CHECKOUT"
+          /tmp/m21b3a-wheel/bin/python -m pip install --no-index --no-deps /tmp/m21b3a-wheelhouse/*.whl
+          /tmp/m21b3a-wheel/bin/python -m pip check
+          cd /tmp
+          env -u PYTHONPATH /tmp/m21b3a-wheel/bin/python - <<'PY'
+          import os
+          from pathlib import Path
+          import rgd_cognition
+          if Path(os.environ["GITHUB_WORKSPACE"]).resolve() in Path(rgd_cognition.__file__).resolve().parents:
+              raise SystemExit("SOURCE_CHECKOUT_RESOLUTION")
+          print("M21B3A_INSTALLED_WHEEL_VERIFIED")
+          PY
+          env -u PYTHONPATH /tmp/m21b3a-wheel/bin/python -m unittest discover -s "$GITHUB_WORKSPACE/tests_m2_fence" -v
