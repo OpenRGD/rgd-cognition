@@ -344,5 +344,47 @@ class FencingTests(unittest.TestCase):
             lab.heartbeat()
         self.terminal(lab, host, "AUTHORITY_UNAVAILABLE")
 
+    def test_ticket_not_released_if_post_check_consumes_work_budget(self):
+        lab, clock, _, _ = self.make()
+        goal = self.goal(lab, clock)
+        host = lab._host
+        actual = host.work.ticket
+        def ticket(*args, **kwargs):
+            result = actual(*args, **kwargs)
+            clock.advance(1000)
+            return result
+        with patch.object(host.work, "ticket", side_effect=ticket):
+            with self.assertRaisesRegex(SessionFenceError, "TICKET_NOT_CURRENT_BEFORE_RELEASE"):
+                lab.start_work(goal["goal_id"])
+        self.terminal(lab, host, "TICKET_NOT_CURRENT_BEFORE_RELEASE")
+
+    def test_heartbeat_reports_post_check_not_stale_precheck_snapshot(self):
+        lab, clock, auth, _ = self.make()
+        goal = self.goal(lab, clock)
+        clock.value = 3_900_000_000
+        before = auth.calls
+        def crossing():
+            if auth.calls == before+2:
+                clock.value = 4_000_000_000
+        auth.hook = crossing
+        report = lab.heartbeat()
+        self.assertEqual(report["goals"][goal["goal_id"]], "CANCELLED")
+        self.assertEqual(report["usage"]["reserved_slots"], 0)
+
+    def test_cleanup_failure_is_not_reported_as_clean(self):
+        lab, clock, auth, _ = self.make()
+        self.goal(lab, clock)
+        host = lab._host
+        auth.allowed = False
+        with patch.object(host, "close", side_effect=RuntimeError("private failure")):
+            with self.assertRaisesRegex(SessionFenceError, "^WORK_CLOSE_FAILED$"):
+                lab.heartbeat()
+        report = lab.close()
+        self.assertEqual((report["state"], report["reason"]), ("FAULT","WORK_CLOSE_FAILED"))
+        self.assertIsNone(report["usage"])
+        with self.assertRaisesRegex(SessionFenceError, "SESSION_NOT_NEW"):
+            lab.open()
+        host.close()  # test-only cleanup of the deliberately injected failure
+
 if __name__ == "__main__":
     unittest.main()

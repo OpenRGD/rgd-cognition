@@ -152,20 +152,19 @@ class AttentionSessionLab:
         _require(now < self._lease.expires_ns, "AUTHORITY_EXPIRED")
         return now, work
 
-    def _run(self, action, *, deadline=None):
+    def _run(self, action, *, release=None):
         self._owner()
         _require(self._state == "ACTIVE", "SESSION_NOT_ACTIVE")
         self._busy = True
         try:
             now, work = self._gate()
             result, end = action(now, work)
-            after, _ = self._gate()
+            after, current_work = self._gate()
             # Do not disclose an admitted cue/ticket/result after its original
             # deadline even if a post-operation authority callback crossed it.
-            cap = end if deadline is None else deadline
-            if cap is not None:
-                _require(after < cap, "EVIDENCE_EXPIRED_BEFORE_RELEASE")
-            return result
+            if end is not None:
+                _require(after < end, "EVIDENCE_EXPIRED_BEFORE_RELEASE")
+            return result if release is None else release(result, current_work)
         except SessionFenceError as exc:
             self._terminal(str(exc))
             raise SessionFenceError(self._reason) from None
@@ -208,11 +207,11 @@ class AttentionSessionLab:
 
     def heartbeat(self):
         """Caller-pumped supervision during NO_SAMPLE; no synthetic observation."""
-        def inspect(now, work):
+        def report(_, work):
             return {"state": "ACTIVE", "fixture_only": True,
                     "goals": {k: v["state"] for k, v in work["goals"].items()},
-                    "usage": work["usage"]}, None
-        return self._run(inspect)
+                    "usage": work["usage"]}
+        return self._run(lambda now, work: (None, None), release=report)
 
     def gap(self):
         """Explicit owner gap notification; preserve C1 high-water and quotas."""
@@ -275,7 +274,15 @@ class AttentionSessionLab:
             host.work.move(host.owners.work, goal_id, "RUNNING",
                            key=digest({"fixture-start": goal_id}))
             return host.work.ticket(host.owners.work, goal_id), end
-        return self._run(start)
+        def release(ticket, work):
+            # A post-check may have consumed the remaining running budget.
+            # Never hand out a ticket for a now-cancelled/changed generation.
+            job = work["goals"].get(goal_id, {})
+            _require(job.get("state") == "RUNNING" and
+                     job.get("generation") == ticket["task_generation"],
+                     "TICKET_NOT_CURRENT_BEFORE_RELEASE")
+            return ticket
+        return self._run(start, release=release)
 
     def finish_fixture(self, ticket, *, code, evidence_refs):
         """Existing Work.finish; synthetic completion only, no provider.

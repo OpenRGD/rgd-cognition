@@ -49,7 +49,8 @@ current authority and Work expiry checks without injecting input. No independent
 timer or asynchronous cancellation. Resource state remains explicit. Result
 finish requires a currently running Work ticket before the existing idempotency
 path; no cached re-disclosure. Post-check evidence deadline also bounds returned
-cue/goal/ticket/result. A revoke during a Work call can leave an internal
+cue/goal/ticket/result. Heartbeat returns the post-check Work state; a ticket
+is withheld if the post-check consumes its running budget or changes generation. A revoke during a Work call can leave an internal
 admission/completion before the post-check; it is withheld and the session
 closed, not retroactively undone. Already returned bytes cannot be recalled.
 No externally linearizable authorization or distributed revocation latency
@@ -62,7 +63,7 @@ before mutation. Cleanup failure reports FAULT, not a clean pass.
 Actual pinned Core source `afe1a831b950a4e6560f0285a0103fc4eaa343b7`
 and Core-B `55a034ceb1cdaab8bed6848fcdde85c9436bc9e0`, synthetic clock,
 existing fixture data, no sensor, network, device or provider. CI Python
-3.10/3.12 normal/-O and installed wheel outside checkout. Tests cover valid
+3.10/3.12 normal/-O and installed wheel outside checkout. 26 distinct tests cover valid
 single admission and UNVERIFIED completion, short lease and exact bound,
 original receipt, gaps/replay, heartbeat expiry, revocation before/during
 admission/finish, post-result deadline, scope/generation, no late disclosure,
