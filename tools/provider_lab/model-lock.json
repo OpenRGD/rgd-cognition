@@ -1,0 +1,32 @@
+{
+  "profile": "cog.m31b.local-provider-lab-v1",
+  "runtime": {
+    "repo": "ggml-org/llama.cpp",
+    "tag": "b7600",
+    "commit": "be47fb9285779e900915bd8246eb9664110d4ba5",
+    "asset": "llama-b7600-bin-ubuntu-x64.tar.gz",
+    "sha256": "8704a2a6e593592c5187f8616dadcc8d3a61ce5d4aad8583c7d0534e355a8e67",
+    "size": 21536723,
+    "license": "MIT"
+  },
+  "models": [
+    {
+      "id": "qwen25-05b",
+      "repo": "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+      "revision": "6dd44a1fb35d11b5d1b28902876ce3cc9e882d0e",
+      "file": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "sha256": "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
+      "license": "Apache-2.0",
+      "quantization": "Q4_K_M"
+    },
+    {
+      "id": "qwen25-15b",
+      "repo": "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
+      "revision": "dd26da440ef0330c47919d1ecae0966d24022222",
+      "file": "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+      "sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+      "license": "Apache-2.0",
+      "quantization": "Q4_K_M"
+    }
+  ]
+}
