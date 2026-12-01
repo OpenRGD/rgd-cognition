@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import http.client
+from http.client import HTTPConnection, HTTPException
 import json
 import math
 import os
@@ -62,7 +62,7 @@ def no_egress_namespace():
 
 def http(path, payload=None, timeout=45):
     check(path in ("/health", "/tokenize", "/completion"), "UNKNOWN_LAB_ENDPOINT")
-    conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=timeout)
+    conn = HTTPConnection("127.0.0.1", PORT, timeout=timeout)
     def alarm(*_):
         raise TimeoutError("LOCAL_REQUEST_DEADLINE")
     previous = signal.signal(signal.SIGALRM, alarm)
@@ -142,7 +142,7 @@ def run_model(server, model, lock, fixtures, env):
                 health = http("/health", timeout=1)
                 if health == {"status": "ok"}:
                     break
-            except (OSError, TimeoutError, http.client.HTTPException):
+            except (OSError, TimeoutError, HTTPException):
                 pass
             time.sleep(.1)
         else:
