@@ -55,7 +55,7 @@ jobs:
         run: |
           python tools/check_ri04_scope.py --end 99132874426718c6a42ca392573bc8e74d558a7b
           python tools/check_release_scope.py
-          python tools/check_m21b3a_scope.py
+          python tools/check_m21b3a_scope.py --end 3e745b3c66698d55f0de0914ad6dfe314e90e4b3
       - name: Build COG wheel and verify installed consumer outside checkout
         run: |
           python -m pip wheel --no-build-isolation --no-deps . -w /tmp/m21b3a-wheelhouse

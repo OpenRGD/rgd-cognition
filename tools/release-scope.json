@@ -58,6 +58,11 @@
     "tests_m2_fence/test_attention_session.py",
     "docs/COG-M2-1B3A-SESSION-FENCING.md",
     ".github/workflows/m21b3a-session-fencing.yml",
-    "tools/check_m21b3a_scope.py"
+    "tools/check_m21b3a_scope.py",
+    "src/rgd_cognition/inference_fixture.py",
+    "tests_m3/test_inference_architecture.py",
+    "docs/COG-M3-1A-INFERENCE-ARCHITECTURE.md",
+    ".github/workflows/m31a-inference-architecture.yml",
+    "tools/check_m31a_scope.py"
   ]
 }
