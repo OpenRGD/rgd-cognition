@@ -70,6 +70,13 @@
     "tests_m3_provider/test_provider_lab.py",
     "docs/COG-M3-1B-LOCAL-PROVIDER-LAB.md",
     ".github/workflows/m31b-provider-lab.yml",
-    "tools/check_m31b_scope.py"
+    "tools/check_m31b_scope.py",
+    "tools/provider_lab/native_host.py",
+    "tools/provider_lab/stage_native.sh",
+    "tools/provider_lab/run_native.sh",
+    "tests_m3_native/test_native_host.py",
+    "docs/COG-M3-1B2-N150-NATIVE-BENCHMARK.md",
+    ".github/workflows/m31b2-native-benchmark.yml",
+    "tools/check_m31b2_scope.py"
   ]
 }
