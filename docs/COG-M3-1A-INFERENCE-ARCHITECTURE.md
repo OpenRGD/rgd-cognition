@@ -83,7 +83,15 @@ Its Outcome/trace remain UNVERIFIED, interpretation null; never overload
 Oneiric or canonical History. Pure companion binds response/request hashes
 to actual Work trace/outcome commitments and exact ticket/context/generation/
 admission, with may_disclose=false, grants_authority=false. It is not a
-new authoritative result format or a public release. B.1/B.3 review must
+new authoritative result format or a public release. In particular Work
+currently commits code and references, NOT the exact reply or findings.
+Two compatible replies can match the same Work outcome; the companion
+explicitly sets reply_committed_by_work=false and the negative test
+characterizes this gap. Before a real provider result can be released,
+require one owner-held exact request/reply commitment, consumed once,
+bound through a separately reviewed Core-compatible assessment receipt
+at the existing completion boundary; no second Work admission or history.
+B.1/B.3 review must
 decide actual approved local disclosure and a versioned general assessment
 companion with Core, not silently change existing ABI. Owner must recheck
 authorization/time after all validation and immediately before disclosure.
@@ -160,7 +168,7 @@ and transport. Cancellation/cleanup failure must fault, not auto-restart.
 | M3.1D | Epistemic evaluation suite (grounding, abstention, missing/contradictory evidence, malformed/adversarial replies, unsupported claims), N150 vs controlled workstation benchmark. Separate resource acceptance; no actuation. |
 | M3.1E | Optional remote-provider policy/egress and authenticated transport after owner approval, bounded costs and explicit data use; not required for local inference. |
 
-A test suite: exact cue/admission/ticket/evidence association, changed data,
+A test suite (21 distinct methods): exact cue/admission/ticket/evidence association, changed data,
 foreign scope, original and budget deadlines, actual Work completion and
 trace association, negative reply parsing/bindings/unknown refs/authority
 fields, conditional findings, abstention, revocation and no second completion.

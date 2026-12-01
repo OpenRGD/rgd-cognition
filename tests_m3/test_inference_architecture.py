@@ -111,6 +111,7 @@ class InferenceArchitectureTests(unittest.TestCase):
         self.assertEqual(c["work_trace_ref"],result["cognitive_trace"]["trace_id"])
         self.assertEqual(c["work_outcome_digest"],result["cognitive_trace"]["outcome_digest"])
         self.assertEqual(c["verification"],"UNVERIFIED")
+        self.assertIs(c["reply_committed_by_work"],False)
         for key in ("may_disclose","may_actuate","grants_authority"):
             self.assertIs(c[key],False)
         self.assertEqual(self.lab.heartbeat()["usage"]["reserved_slots"],0)
@@ -287,6 +288,19 @@ class InferenceArchitectureTests(unittest.TestCase):
         self.make();q=self.prepare();other=self.finish(q,encode(self.reply(q)))
         with self.assertRaisesRegex(InferenceError,"INFERENCE_OUTCOME_BINDING"):
             bind_fixture_outcome(self.schema,p,raw,other,now_ns=self.clock())
+
+    def test_characterize_work_outcome_does_not_commit_exact_provider_reply(self):
+        # A change in the candidate's missing-evidence list does not change
+        # Work code/refs. This is a known limit, not a second result release.
+        p=self.prepare();raw=encode(self.reply(p));result=self.finish(p,raw)
+        changed=encode(self.reply(p,missing_evidence=["CROSS_SENSOR_CORRELATION"]))
+        a=bind_fixture_outcome(self.schema,p,raw,result,now_ns=self.clock())
+        b=bind_fixture_outcome(self.schema,p,changed,result,now_ns=self.clock())
+        self.assertNotEqual(a["reply_sha256"],b["reply_sha256"])
+        self.assertEqual(a["work_outcome_digest"],b["work_outcome_digest"])
+        for c in (a,b):
+            self.assertIs(c["reply_committed_by_work"],False)
+            self.assertIs(c["may_disclose"],False)
 
     def test_valid_reply_does_not_override_revoked_current_work(self):
         p=self.prepare();raw=encode(self.reply(p))

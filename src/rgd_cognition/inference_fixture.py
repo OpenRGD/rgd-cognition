@@ -242,6 +242,8 @@ def bind_fixture_outcome(schema, prepared, raw, bundle, *, now_ns):
 
     Caller must have used actual Work.finish with the original current ticket,
     then recheck authority/time at any eventual external disclosure boundary.
+    Existing Work commits code/refs, not the provider's findings or raw reply.
+    Matching a bundle is therefore NOT a Work commitment to the assessment.
     No IMU interpretation is inserted into the existing Oneiric-only field.
     """
     try:
@@ -264,6 +266,7 @@ def bind_fixture_outcome(schema, prepared, raw, bundle, *, now_ns):
                 "reply_sha256": _hash(raw),
                 "work_trace_ref": trace["trace_id"], "work_outcome_digest": trace["outcome_digest"],
                 "assessment": accepted, "limitations": list(LIMITATIONS),
+                "reply_committed_by_work": False,
                 "verification": "UNVERIFIED", "may_disclose": False,
                 "may_actuate": False, "grants_authority": False}
     except InferenceError:
