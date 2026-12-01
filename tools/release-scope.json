@@ -63,6 +63,13 @@
     "tests_m3/test_inference_architecture.py",
     "docs/COG-M3-1A-INFERENCE-ARCHITECTURE.md",
     ".github/workflows/m31a-inference-architecture.yml",
-    "tools/check_m31a_scope.py"
+    "tools/check_m31a_scope.py",
+    "tools/provider_lab/model-lock.json",
+    "tools/provider_lab/fixture_eval.py",
+    "tools/provider_lab/run.py",
+    "tests_m3_provider/test_provider_lab.py",
+    "docs/COG-M3-1B-LOCAL-PROVIDER-LAB.md",
+    ".github/workflows/m31b-provider-lab.yml",
+    "tools/check_m31b_scope.py"
   ]
 }
