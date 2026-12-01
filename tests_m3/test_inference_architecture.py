@@ -270,7 +270,22 @@ class InferenceArchitectureTests(unittest.TestCase):
             c=bind_fixture_outcome(self.schema,p,raw,outcome,now_ns=self.clock())
             self.assertEqual(c["assessment"]["code"],code)
             self.assertEqual(outcome["outcome"]["evidence_refs"],[])
-            self.assertEqual(self.lab.heartbeat()["usage"]["reserved_slots"],0)
+            goal_id=self.proposal["goal"]["goal_id"]
+            state=self.lab.heartbeat()
+            if code=="ABSTAIN":
+                self.assertEqual(outcome["transition"]["to_state"],"COMPLETED")
+                self.assertEqual(state["usage"]["reserved_slots"],0)
+            else:
+                # The existing Work ABI pauses rather than completes this
+                # goal. Remaining reservation is intentional; no auto-resume
+                # or repeated call. Original deadline still expires it.
+                self.assertEqual(outcome["transition"]["to_state"],"PAUSED")
+                self.assertEqual(state["goals"][goal_id],"PAUSED")
+                self.assertEqual(state["usage"]["reserved_slots"],1)
+                self.clock.value=4_000_000_000
+                expired=self.lab.heartbeat()
+                self.assertEqual(expired["goals"][goal_id],"CANCELLED")
+                self.assertEqual(expired["usage"]["reserved_slots"],0)
 
     def test_inconsistent_outcome_codes_or_missing_evidence(self):
         p=self.prepare()

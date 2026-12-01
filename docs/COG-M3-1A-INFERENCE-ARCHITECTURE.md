@@ -73,7 +73,11 @@ duplicate/unknown refs. Calibration unresolved is an allowed candidate;
 possible sensor-axis rotation needs existing C1 sustained-rate reason and
 its complete evidence window. ANALYSIS_COMPLETE requires supported
 candidate findings; INSUFFICIENT_EVIDENCE requires missing evidence;
-ABSTAIN has no findings. Mandatory unknowns remain host-derived. No free
+ABSTAIN has no findings. Preserve existing Work semantics: ABSTAIN completes
+unverified; INSUFFICIENT_EVIDENCE pauses with the original remaining
+reservation until expiry/explicit close or a separately authorized resume.
+No automatic resumption or repeated inference is introduced. Mandatory
+unknowns remain host-derived. No free
 text, tool, action, next goal, capability, status upgrade or arbitrary
 provider return. This is intentionally a small first vocabulary, not a
 general explanation language or proof of factual correctness.
