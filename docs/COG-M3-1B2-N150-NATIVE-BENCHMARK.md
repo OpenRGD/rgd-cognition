@@ -27,7 +27,9 @@ directory; clone COG at exact reviewed successor head in cog/. Stage
 unprivileged using stage_native.sh. Fetch exact Core/Core-B/llama.cpp pins,
 version-pinned venv dependencies, official GGUF weights with existing hashes.
 No third-party model conversion. This is not a hash-locked Python supply chain.
-Build llama-server from same b7600 commit with GGML_NATIVE=ON, static ggml/llama
+Resolve CMake to its absolute executable path before entering the restricted
+build environment; the disposable runner may locate CMake outside /usr/bin.
+The existing compiler and PATH restrictions remain. Build llama-server from same b7600 commit with GGML_NATIVE=ON, static ggml/llama
 libraries (not a fully static OS executable), CPU only, two parallel build
 jobs and nice 10. CMake configuration and binary digest captured in local
 receipt; shallow checkout build number may differ from published b7600,
@@ -42,7 +44,7 @@ run_native.sh starts one distinct temporary systemd unit
 rgd-cog-native-bench.service, no persistent service definition, no automatic
 restart. PrivateNetwork, PrivateDevices, protected system/home,
 no capabilities/no-new-privileges, no AF_UNIX/CAN, writable results only
-within the stage, 200% CPU quota, 3 GiB high/4 GiB max memory, zero swap,
+within the stage (also the explicit TMPDIR for the context resolver), 200% CPU quota, 3 GiB high/4 GiB max memory, zero swap,
 32 tasks, 900s service cap, control-group kill. No interface to real sensors,
 Docker, RI, Console, Voice, installed runtime or new model services.
 Actual unprivileged service checks network namespace and applied cgroup

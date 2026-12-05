@@ -21,6 +21,10 @@ grep -qx 'VERSION_ID="22.04"' /etc/os-release
 for cmd in git curl cmake gcc g++ make sha256sum timeout systemctl; do
   command -v "$cmd" >/dev/null || { echo "MISSING_TOOL: $cmd"; exit 2; }
 done
+CMAKE_BIN="$(realpath -e "$(command -v cmake)")"
+test -f "$CMAKE_BIN" && test -x "$CMAKE_BIN"
+echo "CMAKE_BIN=$CMAKE_BIN"
+"$CMAKE_BIN" --version
 /usr/bin/python3 -c 'import sys,venv; sys.exit(0 if sys.version_info[:2]==(3,10) else 1)'
 test "$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)" -ge 5242880
 test "$(df -Pk "$ROOT" | awk 'END{print $4}')" -ge 8388608
@@ -81,7 +85,7 @@ done
 )
 echo "===== NATIVE CONFIGURE / CPU ONLY ====="
 env -i HOME="$ROOT" PATH=/usr/bin:/bin LANG=C.UTF-8 CC=/usr/bin/gcc CXX=/usr/bin/g++ \
-  nice -n 10 cmake -S "$ROOT/llama" -B "$ROOT/build" \
+  nice -n 10 "$CMAKE_BIN" -S "$ROOT/llama" -B "$ROOT/build" \
   -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
   -DGGML_NATIVE=ON -DGGML_CPU=ON -DGGML_BACKEND_DL=OFF \
   -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DGGML_BLAS=OFF \
@@ -90,7 +94,7 @@ env -i HOME="$ROOT" PATH=/usr/bin:/bin LANG=C.UTF-8 CC=/usr/bin/gcc CXX=/usr/bin
   -DLLAMA_BUILD_COMMON=ON -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON \
   -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
 env -i HOME="$ROOT" PATH=/usr/bin:/bin LANG=C.UTF-8 \
-  timeout 35m nice -n 10 cmake --build "$ROOT/build" --target llama-server --parallel 2
+  timeout 35m nice -n 10 "$CMAKE_BIN" --build "$ROOT/build" --target llama-server --parallel 2
 "$PY" -B "$ROOT/cog/tools/provider_lab/native_host.py" record \
   --stage "$ROOT" --profile "$PROFILE" --confirm-fixture-only
 echo "NATIVE_STAGE_READY: $ROOT"

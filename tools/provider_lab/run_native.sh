@@ -45,7 +45,7 @@ sudo systemd-run --unit="$UNIT" --wait --pipe --collect \
   -p MemoryHigh=3G -p MemoryMax=4G -p MemorySwapMax=0 \
   -p TasksMax=32 -p RuntimeMaxSec=900s -p TimeoutStopSec=10s \
   -p KillMode=control-group -p Restart=no \
-  /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$ROOT" \
+  /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$ROOT" TMPDIR="$ROOT/results" \
   "$ROOT/venv/bin/python" -B "$ROOT/cog/tools/provider_lab/native_host.py" compare \
     --stage "$ROOT" --profile "$PROFILE" --confirm-fixture-only \
   2>&1 | tee "$ROOT/results/service.log"
