@@ -9,6 +9,7 @@ import stat
 
 ORIGINAL_HEAD = "15aad68016c31a98a253271d9ecd1014d240d100"
 ORIGINAL_REPORT_SHA = "aea552cfa775da81b2ce9fad15c6a806b8c72744e6962544fc6e4ed1c751e49a"
+ORIGINAL_ROWS_SHA = "281c1f7b6f958e57af4ee2a0d0cef7a174270234ea3fb4a7f94b8cd2306fee99"
 PROMPTS = {
     "LOW_RATE": "6d3f0f88695b4edaec82d6c94adbdba43c2ceabd24a15c6b94fc746e9b2f12ae",
     "SUSTAINED_RATE": "fa6a3ac9a83b20d4b12682faf86070e66713e86825ed01640f8cce06093c8a34",
@@ -106,11 +107,13 @@ def validate_row(row, case, repetition):
     return row
 
 
-def recover_original(report_raw, log_raw, *, expected_report_sha=ORIGINAL_REPORT_SHA):
+def recover_original(report_raw, log_raw, *, expected_report_sha=ORIGINAL_REPORT_SHA,
+                     expected_rows_sha=ORIGINAL_ROWS_SHA):
     """Reconcile the known 7/8 trial. No fabricated eighth row or original mutation.
 
     Hash/row consistency checks are not independent source attestation. The
-    original operator-provided report hash is pinned; log hash is newly observed.
+    original operator-provided report hash and canonical projection of the
+    seven pasted rows are pinned; the complete log hash is newly observed.
     """
     require(type(report_raw) is bytes and 0 < len(report_raw) <= 65536 and
             sha(report_raw) == expected_report_sha, "ORIGINAL_REPORT_HASH_MISMATCH")
@@ -146,9 +149,11 @@ def recover_original(report_raw, log_raw, *, expected_report_sha=ORIGINAL_REPORT
                 "ORIGINAL_NEGATIVE_EVIDENCE_CHANGED")
     require([x["run"] for x in rows[:4]] == report["models"][0]["runs"],
             "ORIGINAL_REPORT_LOG_CONFLICT")
+    require(sha(encode(rows)) == expected_rows_sha, "ORIGINAL_ROWS_COMMITMENT_MISMATCH")
     require(b"TimeoutError: LOCAL_REQUEST_DEADLINE" in log_raw, "ORIGINAL_TIMEOUT_NOT_FOUND")
     return {"schema": "cog.m31b2r.historical-recovery.v1-candidate",
             "source_report_sha256": sha(report_raw), "source_log_sha256": sha(log_raw),
+            "source_rows_sha256": sha(encode(rows)),
             "original_head": ORIGINAL_HEAD, "original_execution_pass": False,
             "persisted_rows": 4, "recovered_log_rows": 3, "completed_rows": 7,
             "missing": {"model": MODEL, "case": "SUSTAINED_RATE", "repetition": 1,
@@ -234,17 +239,21 @@ def summarize(events, torn=False):
         elif e["kind"] == "SESSION_END":
             ends.append(d)
     terminal = bool(events and events[-1]["kind"] == "TRIAL_END")
+    seen = [(x["session"], x["case"]) for x in rows]
+    require(len(seen) == len(set(seen)) and all(s in (0, 1) and c in CASES for s, c in seen),
+            "DIAGNOSTIC_ROW_ID_CONFLICT")
     expected = [(s, c) for s in range(2) for c in CASES]
     # Check every expected session's event order as well as output count.
-    signature = ["TRIAL_START"]
-    for _ in range(2):
-        signature += ["SESSION_START", "PROVIDER_STARTED", "READY"]
-        for _ in CASES:
-            signature += ["REQUEST_START", "COMPLETION_START", "REQUEST_COMPLETE"]
-        signature += ["SESSION_END"]
-    signature += ["TRIAL_END"]
+    signature = [("TRIAL_START", None, None)]
+    for s in range(2):
+        signature += [(k, s, None) for k in ("SESSION_START", "PROVIDER_STARTED", "READY")]
+        for c in CASES:
+            signature += [(k, s, c) for k in ("REQUEST_START", "COMPLETION_START", "REQUEST_COMPLETE")]
+        signature += [("SESSION_END", s, None)]
+    signature += [("TRIAL_END", None, None)]
+    observed = [(e["kind"], e["data"].get("session"), e["data"].get("case")) for e in events]
     pass_ = (not torn and terminal and not failures and
-             [e["kind"] for e in events] == signature and starts == [0, 1] and
+             observed == signature and starts == [0, 1] and
              [(x["session"], x["case"]) for x in rows] == expected and
              [x["session"] for x in ends] == [0, 1] and
              all(x["provider_reaped"] is True and x["session_complete"] is True for x in ends) and
@@ -257,5 +266,7 @@ def summarize(events, torn=False):
             "case_pass": sum(x["row"]["case_pass"] for x in rows),
             "within_750ms": sum(x["row"]["assessment"]["within_fixture_wall_cap"] for x in rows),
             "rows": rows, "session_ends": ends, "failures": failures,
+            "trial_start": events[0]["data"] if events and events[0]["kind"] == "TRIAL_START" else None,
+            "trial_end": events[-1]["data"] if terminal else None,
             "fixture_only": True, "work_dispatched": False, "may_disclose": False,
             "may_actuate": False, "deployment_authorized": False}

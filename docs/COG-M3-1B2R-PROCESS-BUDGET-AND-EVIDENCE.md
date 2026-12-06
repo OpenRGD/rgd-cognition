@@ -16,7 +16,9 @@ not preserve the exit signal. Do not assert the historical cause.
 
 Keep exact parent checkout, build receipt, binary, models, venv and results.
 Read the original report and service.log; verify known original report
-hash, original scope/failure flags, bounded seven rows and order, original
+hash, canonical projection SHA-256 of all seven rows from the operator's pasted
+terminal (281c1f7b6f958e57af4ee2a0d0cef7a174270234ea3fb4a7f94b8cd2306fee99),
+original scope/failure flags, bounded seven rows and order, original
 prompt hashes, output hashes, negative gates and the four report/log rows
 equality. Produce a new historical-recovery.json with distinct origins
 REPORT_AND_LOG and LOG_ONLY, source hashes and an explicit missing eighth
@@ -45,9 +47,10 @@ generation, evaluator, resource probe and native stage verification;
 its observed request/response sequence preserves the original fields and
 checks. Historical files and runtime remain unchanged, no new production
 provider/scheduler. Verify actual process RLIMIT_CPU before requests.
-Record per-request CPU/RSS samples, phase, failure type, HTTP deadline,
+Record per-request CPU/RSS samples, remaining observed soft/hard CPU allowance,
+phase and phase elapsed time, failure type, HTTP deadline,
 observed child returncode before cleanup, signals requested by supervisor,
-final returncode and reaped-child CPU delta. SIGXCPU observed before
+final returncode, cleanup error and reaped-child CPU delta. SIGXCPU observed before
 cleanup indicates receipt of that signal, not proof who sent it. SIGKILL
 alone is ambiguous. If child is still alive at HTTP failure, do not call
 it a CPU limit failure. Record supervisor TERM/KILL separately. No stderr

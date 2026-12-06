@@ -42,7 +42,10 @@ def launch(server, model, env):
 
 def sample(p):
     try:
-        return baseline.proc_stats(p.pid)
+        result = baseline.proc_stats(p.pid)
+        for name, limit in zip(("soft", "hard"), CPU_LIMIT):
+            result["remaining_" + name + "_cpu_seconds"] = max(0.0, limit-result["cpu_seconds"])
+        return result
     except (OSError, RuntimeError, ValueError, IndexError):
         return None
 
@@ -66,7 +69,7 @@ def cleanup(p, usage_before):
     """Capture exit before our signals; a final SIGKILL alone proves no cause."""
     pre = p.poll()
     stats = sample(p) if pre is None else None
-    attempts = []
+    attempts, cleanup_error = [], None
     if pre is None:
         for sig in (signal.SIGTERM, signal.SIGKILL):
             if p.poll() is not None:
@@ -76,15 +79,25 @@ def cleanup(p, usage_before):
                 attempts.append({"signal": int(sig), "sent": True})
             except ProcessLookupError:
                 attempts.append({"signal": int(sig), "sent": False})
+            except OSError:
+                attempts.append({"signal": int(sig), "sent": False})
+                cleanup_error = "SIGNAL_REQUEST_FAILED"
             try:
                 p.wait(timeout=3)
                 break
             except subprocess.TimeoutExpired:
                 continue
+            except OSError:
+                cleanup_error = "WAIT_FAILED"
+                continue
     final = p.poll()
+    if final is None:
+        cleanup_error = cleanup_error or "PROVIDER_REAP_FAILED"
     return {"pre_cleanup_returncode": pre, "pre_cleanup_exit_class": exit_class(pre),
             "pre_cleanup_resources": stats, "cleanup_signals": attempts,
             "final_returncode": final, "provider_reaped": final is not None,
+            "final_exit_class": ("EXIT_AFTER_CLEANUP_REQUEST" if any(x["sent"] for x in attempts)
+                                 else exit_class(final)), "cleanup_error": cleanup_error,
             "reaped_child_cpu_seconds": child_usage()-usage_before if final is not None else None}
 
 
@@ -93,7 +106,8 @@ def invoke_case(prepared, case, session, p, journal, phase):
     # response checks and evaluator. Only observation/checkpointing is new.
     prompt = baseline.prompt_for(prepared)
     require(hashlib.sha256(prompt.encode()).hexdigest() == PROMPTS[case], "PROMPT_CHANGED")
-    phase[0] = "TOKENIZE"
+    phase[:] = ["TOKENIZE", time.monotonic_ns()]
+    require(p.poll() is None, "PROVIDER_EXIT_BEFORE_REQUEST")
     journal.emit("REQUEST_START", {"session": session, "case": case,
                                    "resources": sample(p)})
     tokenized = baseline.http("/tokenize", {"content": prompt,
@@ -101,16 +115,18 @@ def invoke_case(prepared, case, session, p, journal, phase):
     ids = tokenized["tokens"]
     require(type(ids) is list and 0 < len(ids) <= baseline.CONTEXT-baseline.TOKENS and
             all(type(x) is int and x >= 0 for x in ids), "INPUT_TOKEN_LIMIT")
-    phase[0] = "COMPLETION"
+    phase[:] = ["COMPLETION", time.monotonic_ns()]
+    require(p.poll() is None, "PROVIDER_EXIT_BEFORE_COMPLETION")
     journal.emit("COMPLETION_START", {"session": session, "case": case,
                 "resources": sample(p), "prompt_tokens": len(ids)})
     before = time.monotonic_ns()
+    phase[1] = before
     response = baseline.http("/completion", {"prompt": ids, "n_predict": baseline.TOKENS,
         "temperature": 0.0, "seed": 42, "cache_prompt": False,
         "stream": False, "grammar": baseline.GRAMMAR, "return_tokens": True,
         "stop": ["<|im_end|>"]}, timeout=HTTP_LIMIT)
     elapsed = time.monotonic_ns() - before
-    phase[0] = "REPLY_VALIDATION"
+    phase[:] = ["REPLY_VALIDATION", time.monotonic_ns()]
     timing = response["timings"]
     count = timing["predicted_n"]
     require(type(count) is int and 0 < count <= baseline.TOKENS, "GENERATION_TOKEN_LIMIT")
@@ -142,7 +158,7 @@ def invoke_case(prepared, case, session, p, journal, phase):
         row["assessment"].get("uncertainty_explicit") is True and
         row["truncated"] is False and row["stop_type"] in ("eos", "word"))
     validate_row(row, case, session)
-    phase[0] = "CHECKPOINT"
+    phase[:] = ["CHECKPOINT", time.monotonic_ns()]
     journal.emit("REQUEST_COMPLETE", {"session": session, "case": case, "model": MODEL, "row": row})
     print(json.dumps({"session": session, "model": MODEL, "run": row}, allow_nan=False), flush=True)
     return row
@@ -151,7 +167,7 @@ def invoke_case(prepared, case, session, p, journal, phase):
 def run_session(server, model, fixtures, env, journal, session):
     require(session in (0, 1), "SESSION_NOT_IN_PLAN")
     p, completed, failure = None, 0, None
-    phase, case = ["START"], None
+    phase, case = ["START", time.monotonic_ns()], None
     usage_before = child_usage()
     journal.emit("SESSION_START", {"session": session, "model": MODEL,
                                    "cpu_limit_seconds": list(CPU_LIMIT), "http_limit_seconds": HTTP_LIMIT})
@@ -184,6 +200,7 @@ def run_session(server, model, fixtures, env, journal, session):
         rc = p.poll() if p is not None else None
         failure = {"session": session, "case": case, "phase": phase[0],
                    "failure_type": type(exc).__name__,
+                   "phase_elapsed_ms": (time.monotonic_ns()-phase[1])/1e6,
                    "http_deadline": isinstance(exc, TimeoutError) and
                                     str(exc) == "LOCAL_REQUEST_DEADLINE",
                    "returncode_at_failure": rc, "exit_class_at_failure": exit_class(rc),
@@ -196,11 +213,14 @@ def run_session(server, model, fixtures, env, journal, session):
             ended = {"pre_cleanup_returncode": None, "pre_cleanup_exit_class": "NOT_STARTED",
                      "pre_cleanup_resources": None, "cleanup_signals": [],
                      "final_returncode": None, "provider_reaped": False,
-                     "reaped_child_cpu_seconds": None}
+                     "reaped_child_cpu_seconds": None, "cleanup_error": None,
+                     "final_exit_class": "NOT_STARTED"}
         else:
             ended = cleanup(p, usage_before)
         success = (failure is None and completed == len(CASES) and
-                   ended["provider_reaped"] and ended["pre_cleanup_returncode"] is None)
+                   ended["provider_reaped"] and ended["pre_cleanup_returncode"] is None and
+                   ended["cleanup_error"] is None and
+                   any(x["sent"] for x in ended["cleanup_signals"]))
         journal.emit("SESSION_END", dict(ended, session=session, completed=completed,
                                          session_complete=success))
     return success

@@ -46,7 +46,7 @@ class RecoveryTests(unittest.TestCase):
 
     def test_historical_recovery_preserves_seven_and_missing_eighth(self):
         raw, rows, log = self.historical()
-        recovered=e.recover_original(raw,log(rows),expected_report_sha=e.sha(raw))
+        recovered=e.recover_original(raw,log(rows),expected_report_sha=e.sha(raw),expected_rows_sha=e.sha(e.encode(rows)))
         self.assertEqual((recovered["persisted_rows"],recovered["recovered_log_rows"]), (4,3))
         self.assertEqual(recovered["missing"]["case"],"SUSTAINED_RATE")
         self.assertFalse(recovered["original_execution_pass"])
@@ -59,18 +59,26 @@ class RecoveryTests(unittest.TestCase):
         changed=deepcopy(rows)
         changed[0]["run"]["wall_ms"]+=1
         with self.assertRaisesRegex(ValueError,"ORIGINAL_REPORT_LOG_CONFLICT"):
-            e.recover_original(raw,log(changed),expected_report_sha=e.sha(raw))
+            e.recover_original(raw,log(changed),expected_report_sha=e.sha(raw),expected_rows_sha=e.sha(e.encode(rows)))
         changed=deepcopy(rows)
         changed[-1]["run"]["model_output"]="tampered"
         with self.assertRaisesRegex(ValueError,"OUTPUT_HASH_MISMATCH"):
-            e.recover_original(raw,log(changed),expected_report_sha=e.sha(raw))
+            e.recover_original(raw,log(changed),expected_report_sha=e.sha(raw),expected_rows_sha=e.sha(e.encode(rows)))
+
+    def test_log_only_row_commitment_refuses_rehashed_changed_observation(self):
+        raw, rows, log=self.historical()
+        changed=deepcopy(rows)
+        changed[-1]["run"]["wall_ms"]+=1
+        with self.assertRaisesRegex(ValueError,"ORIGINAL_ROWS_COMMITMENT_MISMATCH"):
+            e.recover_original(raw,log(changed),expected_report_sha=e.sha(raw),
+                               expected_rows_sha=e.sha(e.encode(rows)))
 
     def test_missing_duplicate_or_reordered_rows_refused(self):
         raw, rows, log=self.historical()
         for bad in (rows[:-1],rows+[rows[-1]],rows[:5]+[rows[4],rows[6]],
                     list(reversed(rows))):
             with self.subTest(count=len(bad)),self.assertRaises(ValueError):
-                e.recover_original(raw,log(bad),expected_report_sha=e.sha(raw))
+                e.recover_original(raw,log(bad),expected_report_sha=e.sha(raw),expected_rows_sha=e.sha(e.encode(rows)))
 
     def test_journal_is_exclusive_and_checkpoints_before_close(self):
         p=self.root/"events.jsonl"
@@ -117,6 +125,9 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(summary["completed"],4)
         self.assertFalse(e.summarize(events[:-1])["execution_pass"])
         self.assertFalse(e.summarize(events,True)["execution_pass"])
+        changed=deepcopy(events)
+        changed[2]["data"]["session"]=1
+        self.assertFalse(e.summarize(changed)["execution_pass"])
 
     def test_cpu_signal_and_kill_not_equivalent(self):
         self.assertEqual(d.exit_class(-signal.SIGXCPU),"OBSERVED_SIGXCPU")
@@ -165,7 +176,7 @@ class RecoveryTests(unittest.TestCase):
         def one(prepared,case,session,p,j,phase):
             j.emit("REQUEST_START",{"session":session,"case":case})
             j.emit("COMPLETION_START",{"session":session,"case":case})
-            phase[0]="COMPLETION"
+            phase[:]=["COMPLETION",d.time.monotonic_ns()]
             if case=="SUSTAINED_RATE":
                 raise TimeoutError("LOCAL_REQUEST_DEADLINE")
             row=self.row(case,session)
@@ -187,6 +198,33 @@ class RecoveryTests(unittest.TestCase):
             self.assertTrue(s["session_ends"][0]["provider_reaped"])
         finally:
             if proc.poll() is None:proc.kill();proc.wait(timeout=3)
+
+    def test_actual_prepared_prompt_and_original_request_semantics(self):
+        # Actual C1/Work fixture preparation; only transport result simulated.
+        import os
+        prepared=d.baseline.make_fixture(Path(os.environ["RGD_CORE_CHECKOUT"]),
+                                        Path(os.environ["CORE_B_CHECKOUT"]),"LOW_RATE")
+        content='{"code":"INSUFFICIENT_EVIDENCE","findings":[],"missing_evidence":["CALIBRATION"]}'
+        payload={"timings":{"predicted_n":20,"prompt_ms":5.0,"predicted_ms":7.0,
+                            "predicted_per_second":20.0},"tokens_evaluated":323,
+                 "content":content,"truncated":False,"stop_type":"eos"}
+        ids=list(range(323))
+        j=e.Journal(self.root/"parity.jsonl");self.addCleanup(j.close)
+        proc=SimpleNamespace(pid=123,poll=lambda:None)
+        phase=["START",d.time.monotonic_ns()]
+        with patch.object(d.baseline,"http",side_effect=[{"tokens":ids},payload]) as transport, \
+             patch.object(d,"sample",return_value={"cpu_seconds":1.0}):
+            row=d.invoke_case(prepared,"LOW_RATE",0,proc,j,phase)
+        self.assertEqual(transport.call_args_list[0].args[1],{
+            "content":d.baseline.prompt_for(prepared),"add_special":True,"parse_special":True})
+        self.assertEqual(transport.call_args_list[1].args[1],{
+            "prompt":ids,"n_predict":128,"temperature":0.0,"seed":42,"cache_prompt":False,
+            "stream":False,"grammar":d.baseline.GRAMMAR,"return_tokens":True,"stop":["<|im_end|>"]})
+        self.assertEqual(row["assessment"],d.baseline.assess(prepared,content,
+                         elapsed_ns=int(row["wall_ms"]*1e6)))
+        events,torn=e.read_journal(j.path)
+        self.assertFalse(torn)
+        self.assertEqual(events[-1]["data"]["row"],row)
 
     def test_original_limits_not_extended(self):
         self.assertEqual(d.CPU_LIMIT,(180,185))
