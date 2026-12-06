@@ -57,7 +57,7 @@ jobs:
         run: |
           python tools/check_m31b_scope.py --end df8e9d980bad437edf89c79e2c6c689ef82f1ec9
           python tools/check_release_scope.py
-          python tools/check_m31b2_scope.py
+          python tools/check_m31b2_scope.py --end 15aad68016c31a98a253271d9ecd1014d240d100
   ubuntu22-native:
     name: native-source-build-and-comparison
     if: github.event_name == 'pull_request' && github.head_ref == 'feat/cog-m3-1b2-n150-native-benchmark' && github.event.pull_request.head.repo.full_name == github.repository

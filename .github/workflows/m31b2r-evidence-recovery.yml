@@ -1,0 +1,96 @@
+name: COG M3.1B.2R partial evidence recovery
+on:
+  push:
+    branches: [main, 'feat/**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cog-m31b2r-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  conformance:
+    name: m31b2r-recovery-py${{ matrix.python }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.12']
+    env:
+      CORE_B_CHECKOUT: ${{ github.workspace }}/.upstream/core-b
+      RGD_CORE_CHECKOUT: ${{ github.workspace }}/.upstream/core
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: OpenRGD/openrgd
+          ref: afe1a831b950a4e6560f0285a0103fc4eaa343b7
+          path: .upstream/core
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: OpenRGD/openrgd
+          ref: 55a034ceb1cdaab8bed6848fcdde85c9436bc9e0
+          path: .upstream/core-b
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Verify independent pins and install reviewed dependencies
+        run: |
+          test "$(git -C .upstream/core rev-parse HEAD)" = afe1a831b950a4e6560f0285a0103fc4eaa343b7
+          test "$(git -C .upstream/core-b rev-parse HEAD)" = 55a034ceb1cdaab8bed6848fcdde85c9436bc9e0
+          python -m pip install -r requirements-ci.txt -r requirements-rgd-ci.txt
+          python -m pip install --no-build-isolation --no-deps -e .upstream/core -e .
+          python -m pip check
+      - name: Recovery and real test-child lifecycle checks
+        run: |
+          bash -n tools/provider_lab/run_recovery.sh
+          python -m unittest discover -s tests_m3_native_recovery -v
+          python -O -m unittest discover -s tests_m3_native_recovery -v
+      - name: Preserve historical and new exact scope
+        run: |
+          python tools/check_m31b2_scope.py --end 15aad68016c31a98a253271d9ecd1014d240d100
+          python tools/check_release_scope.py
+          python tools/check_m31b2r_scope.py
+  diagnostic-native:
+    name: native-short-session-comparison
+    if: github.event_name == 'pull_request' && github.head_ref == 'feat/cog-m3-1b2r-evidence-recovery' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: conformance
+    runs-on: ubuntu-22.04
+    timeout-minutes: 50
+    steps:
+      - name: Frozen native build and new diagnostic sequence
+        env:
+          DIAGNOSTIC_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          LAB="$(mktemp -d /var/tmp/rgd-cog-native.XXXXXX)"
+          echo "NATIVE_LAB=$LAB" >> "$GITHUB_ENV"
+          clone_pin() {
+            git init -q "$LAB/$1"
+            git -C "$LAB/$1" remote add origin https://github.com/OpenRGD/rgd-cognition.git
+            git -C "$LAB/$1" fetch -q --depth=1 origin "$2"
+            git -C "$LAB/$1" checkout -q --detach "$2"
+            test "$(git -C "$LAB/$1" rev-parse HEAD)" = "$2"
+          }
+          clone_pin cog 15aad68016c31a98a253271d9ecd1014d240d100
+          clone_pin diagnostic-code "$DIAGNOSTIC_HEAD"
+          bash "$LAB/cog/tools/provider_lab/stage_native.sh" "$LAB" UBUNTU22_CI_COMPAT
+          bash "$LAB/diagnostic-code/tools/provider_lab/run_recovery.sh" "$LAB" UBUNTU22_CI_COMPAT
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && env.NATIVE_LAB != ''
+        with:
+          name: m31b2r-ubuntu22-diagnostic-report
+          path: |
+            ${{ env.NATIVE_LAB }}/build-receipt.json
+            ${{ env.NATIVE_LAB }}/results-m31b2r.*/events.jsonl
+            ${{ env.NATIVE_LAB }}/results-m31b2r.*/diagnostic-report.json
+            ${{ env.NATIVE_LAB }}/results-m31b2r.*/service.log
+          if-no-files-found: warn
+          retention-days: 7

@@ -77,6 +77,13 @@
     "tests_m3_native/test_native_host.py",
     "docs/COG-M3-1B2-N150-NATIVE-BENCHMARK.md",
     ".github/workflows/m31b2-native-benchmark.yml",
-    "tools/check_m31b2_scope.py"
+    "tools/check_m31b2_scope.py",
+    "tools/provider_lab/recovery_evidence.py",
+    "tools/provider_lab/diagnostic_native.py",
+    "tools/provider_lab/run_recovery.sh",
+    "tests_m3_native_recovery/test_recovery.py",
+    "docs/COG-M3-1B2R-PROCESS-BUDGET-AND-EVIDENCE.md",
+    ".github/workflows/m31b2r-evidence-recovery.yml",
+    "tools/check_m31b2r_scope.py"
   ]
 }
