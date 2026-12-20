@@ -1,0 +1,20 @@
+name: COG-AI-01B.1 Qdrant synthetic qualification
+on:
+  pull_request:
+    paths:
+      - 'scripts/qdrant_local_knowledge_lab.py'
+      - '.github/workflows/cog-ai-01b1-qdrant.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 scripts/qdrant_local_knowledge_lab.py --self-test
+      - run: python3 -O scripts/qdrant_local_knowledge_lab.py --self-test
+      - run: python3 scripts/qdrant_local_knowledge_lab.py --engine docker
