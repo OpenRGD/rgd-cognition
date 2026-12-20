@@ -135,6 +135,104 @@ def mapping(value, code):
     return value
 
 
+LEGACY_LINKS = frozenset({
+    "base_link", "shoulder_link", "upper_arm_link", "lower_arm_link",
+    "wrist_link", "gripper_link", "gripper_frame_link", "moving_jaw_so101_v1_link",
+})
+LEGACY_JOINTS = frozenset({
+    "shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex",
+    "wrist_roll", "gripper", "gripper_frame_joint",
+})
+JOINT_TYPES = frozenset({"REVOLUTE", "CONTINUOUS", "PRISMATIC", "FIXED", "FLOATING", "PLANAR"})
+
+
+def legacy_split_projection(captured, desc, topo, add):
+    """Exact observed legacy SO-101 shape, not a generic importer or physical attestation."""
+    require("joint_topology_map" not in desc and "kinematic_chain_list" not in desc
+            and "joint_actuator_mapping_map" not in topo, "MIXED_PROFILE_LAYOUT")
+    links = mapping(desc.get("links_map"), "LEGACY_LINK_MAP_REQUIRED")
+    joints = mapping(topo.get("joints_map"), "LEGACY_JOINT_MAP_REQUIRED")
+    require(set(links) == LEGACY_LINKS and set(joints) == LEGACY_JOINTS,
+            "LEGACY_SO101_TOPOLOGY_SURFACE_MISMATCH")
+    require(all(type(v) is dict for v in links.values()), "LEGACY_LINK_RECORD_SHAPE")
+    chain = desc.get("kinematic_chain")
+    require(type(chain) is list and len(chain) == len(links)
+            and all(token(x) is not None for x in chain), "LEGACY_CHAIN_SHAPE")
+    meta = desc.get("meta_group")
+    require(type(meta) is dict, "LEGACY_DESCRIPTION_METADATA")
+    hw = token(desc.get("hardware_id"))
+    meta_hw = token(meta.get("hardware_id_str"))
+    fmt = token(meta.get("source_format_enum"))
+    require(hw is not None and meta_hw is not None and fmt is not None,
+            "LEGACY_HARDWARE_DECLARATION_REQUIRED")
+    notes = []
+    if hw != meta_hw:
+        notes.append({"code": "DECLARED_HARDWARE_ID_DISCREPANCY_REVIEW", "source": DESC})
+    if set(chain) != set(links):
+        notes.append({"code": "KINEMATIC_CHAIN_LIST_NOT_PROJECTED", "source": DESC})
+
+    parsed = {}
+    parent_by_child = {}
+    for name, value in sorted(joints.items()):
+        require(type(value) is dict, "LEGACY_JOINT_RECORD_SHAPE")
+        typ = token(value.get("joint_type_enum"))
+        parent = token(value.get("parent_link_ref_str"))
+        child = token(value.get("child_link_ref_str"))
+        binding = token(value.get("actuator_binding_status_enum"))
+        require(typ is not None and typ.upper() in JOINT_TYPES, "LEGACY_JOINT_TYPE")
+        require(parent in links and child in links and parent != child,
+                "LEGACY_JOINT_LINK_REFERENCE")
+        require(child not in parent_by_child, "LEGACY_MULTIPLE_PARENTS")
+        require(binding is not None, "LEGACY_BINDING_DECLARATION_REQUIRED")
+        parent_by_child[child] = parent
+        parsed[name] = {"joint_name": name, "joint_type": typ.upper(),
+                        "parent_link": parent, "child_link": child,
+                        "declared_actuator_binding_status": binding}
+    roots = set(links) - set(parent_by_child)
+    require(len(roots) == 1, "LEGACY_TREE_ROOT")
+    root_link = next(iter(roots))
+    for link in links:
+        seen = set()
+        cursor = link
+        while cursor in parent_by_child:
+            require(cursor not in seen, "LEGACY_TREE_CYCLE")
+            seen.add(cursor)
+            cursor = parent_by_child[cursor]
+        require(cursor == root_link, "LEGACY_TREE_DISCONNECTED")
+
+    # Exact per-file provenance: summary over one source, individual JSON pointers.
+    # Counts of nonfixed declarations are NOT DOF or motor counts.
+    add(DESC, "", "robot_body_description",
+        {"declared_hardware_id": hw, "metadata_hardware_id": meta_hw,
+         "source_format": fmt, "declared_link_count": len(links),
+         "link_names": sorted(links)})
+    fixed = sum(f["joint_type"] == "FIXED" for f in parsed.values())
+    add(TOPO, "/joints_map", "joint_topology_summary",
+        {"declared_joint_count": len(parsed), "declared_fixed_joint_count": fixed,
+         "declared_nonfixed_joint_count": len(parsed) - fixed,
+         "joint_names": sorted(parsed), "root_link": root_link})
+    for name in sorted(links):
+        add(DESC, "/links_map/" + name, "kinematic_link", {"link_name": name})
+    for name, facts in sorted(parsed.items()):
+        add(TOPO, "/joints_map/" + name, "joint_topology", facts)
+
+    # No inference from absent sensor declarations; no legacy controller values,
+    # safety rules or generic proprioception declarations enter the corpus.
+    notes.append({"code": "SENSOR_DECLARATIONS_NOT_PROJECTED", "source": DESC})
+    if PROP in captured:
+        prop = parse_jsonc(captured[PROP])
+        posture = prop.get("postural_comfort_config", {})
+        require(type(posture) is dict, "LEGACY_PROP_POSTURE_SHAPE")
+        preferred = mapping(posture.get("preferred_joint_ranges_map", {}), "LEGACY_PROP_RANGE_MAP")
+        require(all(token(name) is not None for name in preferred), "LEGACY_PROP_JOINT_IDENTIFIER")
+        foreign = sorted(set(preferred) - set(joints))
+        if foreign:
+            notes.append({"code": "PROP_TEMPLATE_FOREIGN_JOINTS", "source": PROP,
+                          "references": foreign})
+        notes.append({"code": "PROP_DECLARATION_NOT_ADMITTED", "source": PROP})
+    return notes
+
+
 def projection(root, fixture=False):
     captured = capture(root)
     manifest = load_json(captured["manifest.json"])
@@ -171,51 +269,60 @@ def projection(root, fixture=False):
         require(type(obj) is dict, "DECLARATION_SHAPE")
         return {out: token(obj.get(key)) for key, out in pairs if token(obj.get(key)) is not None}
 
-    meta = desc.get("meta_group", {})
-    facts = selected(meta, (("model_id_str", "model_id"), ("species_name_str", "species"),
-                            ("version_semver_str", "version")))
-    facts["declared_robot"] = expected
-    joints = mapping(desc.get("joint_topology_map"), "JOINT_MAP_REQUIRED")
-    require(joints and all(token(k) for k in joints), "JOINT_IDENTIFIERS_REQUIRED")
-    facts["declared_joint_count"] = len(joints)
-    add(DESC, "/meta_group+joint_topology_map", "robot_body_description", facts)
-    for name, value in sorted(joints.items()):
-        facts = {"joint_name": name}
-        facts.update(selected(value, (("type_enum", "joint_type"), ("semantic_label_str", "semantic_label"))))
-        facts.update(selected(value.get("connectivity", {}),
-                              (("parent_link_ref_str", "parent_link"), ("child_link_ref_str", "child_link"))))
-        add(DESC, "/joint_topology_map/" + name, "joint_topology", facts)
-    links = desc.get("kinematic_chain_list", [])
-    require(type(links) is list and len(links) <= 128, "LINK_LIST_SHAPE")
-    for i, link in enumerate(links):
-        facts = selected(link, (("link_id_str", "link_name"), ("semantic_tag_enum", "semantic_tag")))
-        if "link_name" in facts:
-            add(DESC, "/kinematic_chain_list/" + str(i), "kinematic_link", facts)
-    for name, value in sorted(mapping(desc.get("sensors_mounting_map", {}), "SENSOR_MAP_SHAPE").items()):
-        require(token(name) is not None, "SENSOR_IDENTIFIER")
-        facts = {"sensor_name": name}
-        facts.update(selected(value, (("device_type_enum", "sensor_type"), ("parent_frame_ref_str", "parent_frame"))))
-        add(DESC, "/sensors_mounting_map/" + name, "sensor_mounting", facts)
-    if TOPO in captured:
-        topo = parse_jsonc(captured[TOPO])
-        for name, value in sorted(mapping(topo.get("joint_actuator_mapping_map", {}), "ACTUATOR_MAP_SHAPE").items()):
-            require(token(name) is not None, "ACTUATOR_IDENTIFIER")
-            facts = {"mapping_name": name}
-            facts.update(selected(value, (("target_joint_ref_str", "joint_reference"),
-                                           ("component_model_ref_str", "actuator_model"))))
-            add(TOPO, "/joint_actuator_mapping_map/" + name, "actuator_mapping", facts)
-    if PROP in captured:
-        prop = parse_jsonc(captured[PROP])
-        facts = selected(prop.get("meta_group", {}),
-                         (("model_id_str", "declared_model"), ("version_semver_str", "version")))
-        if facts:
-            add(PROP, "/meta_group", "proprioception_model_declaration", facts)
+    topo = parse_jsonc(captured[TOPO]) if TOPO in captured else {}
+    legacy = "links_map" in desc or "kinematic_chain" in desc or "joints_map" in topo
+    if legacy:
+        projection_format = "LEGACY_SO101_SPLIT_V1"
+        review_notes = legacy_split_projection(captured, desc, topo, add)
+    else:
+        projection_format = "REFERENCE_DESCRIPTION_V1"
+        review_notes = []
+        meta = desc.get("meta_group", {})
+        facts = selected(meta, (("model_id_str", "model_id"), ("species_name_str", "species"),
+                                ("version_semver_str", "version")))
+        facts["declared_robot"] = expected
+        joints = mapping(desc.get("joint_topology_map"), "JOINT_MAP_REQUIRED")
+        require(joints and all(token(k) for k in joints), "JOINT_IDENTIFIERS_REQUIRED")
+        facts["declared_joint_count"] = len(joints)
+        add(DESC, "/meta_group+joint_topology_map", "robot_body_description", facts)
+        for name, value in sorted(joints.items()):
+            facts = {"joint_name": name}
+            facts.update(selected(value, (("type_enum", "joint_type"), ("semantic_label_str", "semantic_label"))))
+            facts.update(selected(value.get("connectivity", {}),
+                                  (("parent_link_ref_str", "parent_link"), ("child_link_ref_str", "child_link"))))
+            add(DESC, "/joint_topology_map/" + name, "joint_topology", facts)
+        links = desc.get("kinematic_chain_list", [])
+        require(type(links) is list and len(links) <= 128, "LINK_LIST_SHAPE")
+        for i, link in enumerate(links):
+            facts = selected(link, (("link_id_str", "link_name"), ("semantic_tag_enum", "semantic_tag")))
+            if "link_name" in facts:
+                add(DESC, "/kinematic_chain_list/" + str(i), "kinematic_link", facts)
+        for name, value in sorted(mapping(desc.get("sensors_mounting_map", {}), "SENSOR_MAP_SHAPE").items()):
+            require(token(name) is not None, "SENSOR_IDENTIFIER")
+            facts = {"sensor_name": name}
+            facts.update(selected(value, (("device_type_enum", "sensor_type"), ("parent_frame_ref_str", "parent_frame"))))
+            add(DESC, "/sensors_mounting_map/" + name, "sensor_mounting", facts)
+        if TOPO in captured:
+            topo = parse_jsonc(captured[TOPO])
+            for name, value in sorted(mapping(topo.get("joint_actuator_mapping_map", {}), "ACTUATOR_MAP_SHAPE").items()):
+                require(token(name) is not None, "ACTUATOR_IDENTIFIER")
+                facts = {"mapping_name": name}
+                facts.update(selected(value, (("target_joint_ref_str", "joint_reference"),
+                                               ("component_model_ref_str", "actuator_model"))))
+                add(TOPO, "/joint_actuator_mapping_map/" + name, "actuator_mapping", facts)
+        if PROP in captured:
+            prop = parse_jsonc(captured[PROP])
+            facts = selected(prop.get("meta_group", {}),
+                             (("model_id_str", "declared_model"), ("version_semver_str", "version")))
+            if facts:
+                add(PROP, "/meta_group", "proprioception_model_declaration", facts)
     require(capture(root) == captured, "PROFILE_CHANGED_DURING_CAPTURE")
     require(len({x["id"] for x in records}) == len(records), "DUPLICATE_RECORD")
     return {"schema": "cog-static-corpus-v1-candidate", "subject": alias, "revision": revision,
             "revision_kind": "LOCAL_BYTE_INVENTORY_NOT_CANONICAL_RGD_ROOT",
             "canonical_verified": False, "physical_identity_verified": False,
             "domains": counts, "inventory": inventory, "space": SPACE, "synthetic": fixture,
+            "projection_format": projection_format, "review_notes": review_notes,
             "records": records, "grants_authority": False}
 
 
@@ -432,6 +539,43 @@ def fixture_profile(root):
     (root / PROP).write_text('{"meta_group":{"model_id_str":"fixture_body_schema"}}')
 
 
+def fixture_legacy_profile(root):
+    # Synthetic values, same key layout as operator's shape-only diagnostic.
+    edges = {
+        "shoulder_pan": ("base_link", "shoulder_link"),
+        "shoulder_lift": ("shoulder_link", "upper_arm_link"),
+        "elbow_flex": ("upper_arm_link", "lower_arm_link"),
+        "wrist_flex": ("lower_arm_link", "wrist_link"),
+        "wrist_roll": ("wrist_link", "gripper_link"),
+        "gripper_frame_joint": ("gripper_link", "gripper_frame_link"),
+        "gripper": ("gripper_link", "moving_jaw_so101_v1_link"),
+    }
+    (root / DESC).write_bytes(encode({
+        "meta_group": {"hardware_id_str": "fixture_arm", "source_format_enum": "URDF"},
+        "hardware_id": "fixture_arm",
+        "imported_from": "DO_NOT_INDEX_SOURCE_PATH",
+        "kinematic_chain": sorted(LEGACY_LINKS),
+        "links_map": {k: {"inertial": {"mass_kg_float": 0.1}} for k in LEGACY_LINKS},
+    }))
+    (root / TOPO).write_bytes(encode({
+        "meta_group": {"topology_id_str": "fixture_topology"},
+        "joints_map": {name: {
+            "joint_type_enum": "fixed" if name == "gripper_frame_joint" else "REVOLUTE",
+            "parent_link_ref_str": parent, "child_link_ref_str": child,
+            "actuator_binding_status_enum": "UNRESOLVED",
+            "axis_vec3_float": [1.0, 0.0, 0.0],
+            "arbitrary_instruction": "DO_NOT_INDEX_CONTROLLER"
+        } for name, (parent, child) in edges.items()},
+    }))
+    (root / PROP).write_bytes(encode({
+        "meta_group": {"model_id_str": "fixture_generic"},
+        "postural_comfort_config": {"preferred_joint_ranges_map": {
+            "elbow_joint_right": {"min_rad_float": 0.1, "max_rad_float": 0.3}
+        }},
+        "self_collision_awareness_config": {"reflex_response_enum": "DO_NOT_INDEX_REFLEX"}
+    }))
+
+
 class Checks(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -468,6 +612,82 @@ class Checks(unittest.TestCase):
         with self.assertRaises(ValueError):
             projection(self.root, True)
 
+    def test_legacy_split_projection(self):
+        fixture_legacy_profile(self.root)
+        x = projection(self.root, True)
+        self.assertEqual(x["projection_format"], "LEGACY_SO101_SPLIT_V1")
+        self.assertEqual(len(x["records"]), 17)
+        payloads = [r["payload"] for r in x["records"]]
+        summary = next(p for p in payloads if p["kind"] == "joint_topology_summary")
+        self.assertEqual(summary["source_path"], TOPO)
+        self.assertEqual(summary["source_pointer"], "/joints_map")
+        self.assertEqual(summary["facts"]["declared_joint_count"], 7)
+        self.assertEqual(summary["facts"]["declared_fixed_joint_count"], 1)
+        self.assertEqual(summary["facts"]["declared_nonfixed_joint_count"], 6)
+        self.assertNotIn("actuated_joint_count", summary["facts"])
+        joint_payloads = [p for p in payloads if p["kind"] == "joint_topology"]
+        self.assertEqual({p["facts"]["joint_name"] for p in joint_payloads}, LEGACY_JOINTS)
+        self.assertTrue(all(p["source_path"] == TOPO and
+                            p["source_pointer"] == "/joints_map/" + p["facts"]["joint_name"]
+                            and not p["current_observation"] and not p["grants_authority"]
+                            for p in joint_payloads))
+        self.assertEqual({p["facts"]["link_name"] for p in payloads if p["kind"] == "kinematic_link"},
+                         LEGACY_LINKS)
+        self.assertFalse(any(p["source_path"] == PROP for p in payloads))
+        self.assertIn({"code": "PROP_TEMPLATE_FOREIGN_JOINTS", "source": PROP,
+                       "references": ["elbow_joint_right"]}, x["review_notes"])
+        self.assertNotIn("DO_NOT_INDEX", encode(x).decode())
+        self.assertEqual(x, projection(self.root, True))
+
+    def test_legacy_mixed_layout(self):
+        fixture_legacy_profile(self.root)
+        desc = load_json((self.root / DESC).read_bytes())
+        desc["joint_topology_map"] = {}
+        (self.root / DESC).write_bytes(encode(desc))
+        with self.assertRaisesRegex(LabError, "MIXED_PROFILE_LAYOUT"):
+            projection(self.root, True)
+
+    def test_legacy_missing_joint(self):
+        fixture_legacy_profile(self.root)
+        topo = load_json((self.root / TOPO).read_bytes())
+        del topo["joints_map"]["gripper"]
+        (self.root / TOPO).write_bytes(encode(topo))
+        with self.assertRaisesRegex(LabError, "LEGACY_SO101_TOPOLOGY_SURFACE_MISMATCH"):
+            projection(self.root, True)
+
+    def test_legacy_foreign_link(self):
+        fixture_legacy_profile(self.root)
+        topo = load_json((self.root / TOPO).read_bytes())
+        topo["joints_map"]["gripper"]["parent_link_ref_str"] = "foreign_link"
+        (self.root / TOPO).write_bytes(encode(topo))
+        with self.assertRaisesRegex(LabError, "LEGACY_JOINT_LINK_REFERENCE"):
+            projection(self.root, True)
+
+    def test_legacy_cycle(self):
+        fixture_legacy_profile(self.root)
+        topo = load_json((self.root / TOPO).read_bytes())
+        topo["joints_map"]["shoulder_pan"]["parent_link_ref_str"] = "upper_arm_link"
+        (self.root / TOPO).write_bytes(encode(topo))
+        with self.assertRaisesRegex(LabError, "LEGACY_TREE_CYCLE"):
+            projection(self.root, True)
+
+    def test_legacy_unknown_type(self):
+        fixture_legacy_profile(self.root)
+        topo = load_json((self.root / TOPO).read_bytes())
+        topo["joints_map"]["gripper"]["joint_type_enum"] = "UNKNOWN"
+        (self.root / TOPO).write_bytes(encode(topo))
+        with self.assertRaisesRegex(LabError, "LEGACY_JOINT_TYPE"):
+            projection(self.root, True)
+
+    def test_legacy_declared_id_discrepancy(self):
+        fixture_legacy_profile(self.root)
+        desc = load_json((self.root / DESC).read_bytes())
+        desc["hardware_id"] = "fixture_other"
+        (self.root / DESC).write_bytes(encode(desc))
+        x = projection(self.root, True)
+        self.assertIn({"code": "DECLARED_HARDWARE_ID_DISCREPANCY_REVIEW", "source": DESC}, x["review_notes"])
+        self.assertFalse(x["physical_identity_verified"])
+
     def test_exclusive(self):
         dest = self.root / "corpus.json"
         exclusive_json(dest, {"a": 1})
@@ -484,6 +704,7 @@ def main():
     prep.add_argument("--corpus", required=True, type=Path)
     smoke = sub.add_parser("smoke")
     smoke.add_argument("--model-dir", required=True, type=Path)
+    smoke.add_argument("--legacy-split", action="store_true")
     for mode in ("build", "query"):
         p = sub.add_parser(mode)
         p.add_argument("--profile", required=True, type=Path)
@@ -502,22 +723,37 @@ def main():
             sha = exclusive_json(args.corpus, corpus)
             print(json.dumps({"status": "REVIEW_REQUIRED", "corpus_sha256": sha,
                               "domains": corpus["domains"], "records": len(corpus["records"]),
-                              "source_revision": corpus["revision"], "canonical_verified": False}, indent=2))
+                              "source_revision": corpus["revision"], "canonical_verified": False,
+                              "projection_format": corpus["projection_format"],
+                              "review_notes": corpus["review_notes"],
+                              "topology_summaries": [r["payload"]["facts"] for r in corpus["records"]
+                                  if r["payload"]["kind"] == "joint_topology_summary"]}, indent=2))
             return 0
         if args.mode == "smoke":
             with tempfile.TemporaryDirectory() as d:
                 fixture_profile(Path(d))
+                if args.legacy_split:
+                    fixture_legacy_profile(Path(d))
                 corpus = projection(Path(d), True)
             sha = digest(encode(corpus))
             embedder = Embedder(args.model_dir)
             docker = Docker()
             volume = docker.create_volume(sha)
             try:
-                ms, results = build_index(corpus, sha, embedder, docker, volume, "Quale sensore è una telecamera?")
-                require(any(p["payload"]["kind"] == "sensor_mounting" for p in results[:3]), "BILINGUAL_SMOKE_RANK")
+                question = ("Quale articolazione ruota il polso, wrist roll?" if args.legacy_split
+                            else "Quale sensore è una telecamera?")
+                ms, results = build_index(corpus, sha, embedder, docker, volume, question)
+                if args.legacy_split:
+                    require(any(p["payload"]["kind"] == "joint_topology" and
+                                p["payload"]["facts"].get("joint_name") == "wrist_roll"
+                                for p in results[:5]), "LEGACY_BILINGUAL_SMOKE_RANK")
+                else:
+                    require(any(p["payload"]["kind"] == "sensor_mounting" for p in results[:3]), "BILINGUAL_SMOKE_RANK")
                 print(json.dumps({"status": "PASS_SYNTHETIC_EMBEDDING", "dimensions": 384,
                                   "records": len(corpus["records"]), "embedding_ms": ms,
                                   "ranked_kinds": [p["payload"]["kind"] for p in results],
+                                  "projection_format": corpus["projection_format"],
+                                  "ranked_joint_names": [p["payload"]["facts"].get("joint_name") for p in results],
                                   "memory_connected": False}, indent=2))
             finally:
                 docker.check_volume(volume, sha)
