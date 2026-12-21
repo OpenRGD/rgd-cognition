@@ -1,0 +1,783 @@
+#!/usr/bin/env python3
+"""B.3C.2 — pinned local CPU intent runner, private transient service, no robot I/O."""
+import argparse
+import hashlib
+import http.client
+import json
+import math
+import os
+from pathlib import Path, PurePosixPath
+import platform
+import re
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import unittest
+import uuid
+
+POLICY = "cog-ai-01b3c2-native-intent-v1"
+RUNTIME = {
+    "repo": "ggml-org/llama.cpp", "tag": "b7600",
+    "commit": "be47fb9285779e900915bd8246eb9664110d4ba5",
+    "file": "llama-b7600-bin-ubuntu-x64.tar.gz", "bytes": 21536723,
+    "sha256": "8704a2a6e593592c5187f8616dadcc8d3a61ce5d4aad8583c7d0534e355a8e67",
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b7600/llama-b7600-bin-ubuntu-x64.tar.gz",
+    "license": "MIT",
+}
+MODEL = {
+    "repo": "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
+    "revision": "dd26da440ef0330c47919d1ecae0966d24022222",
+    "file": "qwen2.5-1.5b-instruct-q4_k_m.gguf", "bytes": 1117320736,
+    "sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+    "url": "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/dd26da440ef0330c47919d1ecae0966d24022222/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+    "quantization": "Q4_K_M", "license": "Apache-2.0",
+}
+CONTEXT = 8192
+OUTPUT = 1536
+THREADS = 2
+PORT = 18081
+START_SECONDS = 60
+REQUEST_SECONDS = 180
+RUNTIME_SECONDS = 360
+MAX_JSON = 1024*1024
+MAX_REPLY = 256*1024
+MAX_LOGICAL = 8192
+LIMITS = {"cpu.max": "200000 100000", "memory.high": str(3*1024**3),
+          "memory.max": str(4*1024**3), "memory.swap.max": "0", "pids.max": "32"}
+CONFIG = {"context":CONTEXT, "max_output_tokens":OUTPUT, "threads":THREADS,
+          "parallel":1, "gpu_layers":0, "temperature":0, "seed":42,
+          "cache_prompt":False,"context_shift":False,"warmup":False,
+          "schema_constraint":"same_logical_json_schema",
+          "start_seconds":START_SECONDS,"request_seconds":REQUEST_SECONDS,
+          "service_seconds":RUNTIME_SECONDS,"limits":LIMITS}
+HEX = re.compile(r"[a-f0-9]{64}\Z")
+ATTEMPT = re.compile(r"(?:pilot-v1|bench-[a-f0-9]{64}-0[1-6])\Z")
+CASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}\Z")
+
+
+class Hold(Exception):
+    pass
+
+
+def require(ok, code):
+    if not ok:
+        raise Hold(code)
+
+
+def unique(pairs):
+    out={}
+    for k,v in pairs:
+        require(k not in out,"DUPLICATE_JSON_KEY")
+        out[k]=v
+    return out
+
+
+def reject_constant(_):
+    raise Hold("NONFINITE_JSON")
+
+
+def loads(raw):
+    return json.loads(raw,object_pairs_hook=unique,parse_constant=reject_constant)
+
+
+def encode(obj):
+    return json.dumps(obj,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False).encode("utf-8")
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def read(path,maximum=MAX_JSON):
+    path=Path(path)
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as f:
+        a=os.fstat(f.fileno())
+        require(stat.S_ISREG(a.st_mode) and a.st_size<=maximum,"FILE_SHAPE")
+        raw=f.read(maximum+1)
+        b=os.fstat(f.fileno())
+        require(len(raw)<=maximum and (a.st_size,a.st_mtime_ns,a.st_ctime_ns)==
+                (b.st_size,b.st_mtime_ns,b.st_ctime_ns),"FILE_CHANGED")
+    return raw
+
+
+def hash_file(path,maximum,expected_size=None):
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as f:
+        a=os.fstat(f.fileno())
+        require(stat.S_ISREG(a.st_mode) and 0<a.st_size<=maximum,"ARTIFACT_SHAPE")
+        if expected_size is not None:
+            require(a.st_size==expected_size,"ARTIFACT_SIZE")
+        h=hashlib.sha256();n=0
+        for data in iter(lambda:f.read(1024*1024),b""):
+            n+=len(data);require(n<=maximum,"ARTIFACT_LIMIT");h.update(data)
+        b=os.fstat(f.fileno())
+        require(n==a.st_size and (a.st_size,a.st_mtime_ns,a.st_ctime_ns)==
+                (b.st_size,b.st_mtime_ns,b.st_ctime_ns),"ARTIFACT_CHANGED")
+        return {"sha256":h.hexdigest(),"bytes":n}
+
+
+def save_raw(path,raw,maximum=MAX_JSON):
+    require(len(raw)<=maximum,"WRITE_LIMIT")
+    with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600),"wb") as f:
+        f.write(raw);f.flush();os.fsync(f.fileno())
+    return digest(raw)
+
+
+def save(path,obj):
+    return save_raw(path,encode(obj)+b"\n")
+
+
+def stage_path(path):
+    p=Path(os.path.abspath(path))
+    require(p.parent==Path("/var/tmp") and re.fullmatch(r"openrgd-intent\.[A-Za-z0-9]+",p.name)
+            and p.resolve(strict=True)==p,"STAGE_PATH")
+    s=p.lstat()
+    require(os.geteuid()!=0 and stat.S_ISDIR(s.st_mode) and s.st_uid==os.geteuid()
+            and stat.S_IMODE(s.st_mode)==0o700,"PRIVATE_UNPRIVILEGED_STAGE_REQUIRED")
+    return p
+
+
+def available_kib():
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1])
+    raise Hold("MEMAVAILABLE_UNKNOWN")
+
+
+def cpu_name():
+    for line in Path("/proc/cpuinfo").read_text().splitlines():
+        if line.startswith("model name"):
+            return line.split(":",1)[1].strip()
+    return "UNKNOWN"
+
+
+def preflight(root):
+    require(platform.system()=="Linux" and platform.machine()=="x86_64"
+            and sys.version_info>=(3,12),"LINUX_X86_64_PY312_REQUIRED")
+    require(Path("/sys/fs/cgroup/cgroup.controllers").is_file(),"CGROUP_V2_REQUIRED")
+    require(available_kib()>=5*1024**2,"HOST_MEMORY_HEADROOM_LOW")
+    require(shutil.disk_usage(root).free>=2*1024**3,"STAGE_DISK_HEADROOM_LOW")
+    for cmd in ("curl","sudo","systemd-run"):
+        require(shutil.which(cmd) is not None,"MISSING_TOOL:"+cmd)
+    require(Path("/usr/bin/python3").is_file(),"SYSTEM_PYTHON_REQUIRED")
+
+
+def pinned(path,lock):
+    r=hash_file(path,lock["bytes"],lock["bytes"])
+    require(r["sha256"]==lock["sha256"],"ASSET_SHA256:"+lock["file"])
+    return r
+
+
+def download(root,lock,cache=None):
+    dest=root/"assets"/lock["file"]
+    if dest.exists() or dest.is_symlink():
+        pinned(dest,lock);return dest
+    fd,tmp=tempfile.mkstemp(prefix=".asset-",dir=dest.parent)
+    os.close(fd);tmp=Path(tmp)
+    try:
+        if cache is not None and (cache/lock["file"]).is_file():
+            src=cache/lock["file"];pinned(src,lock);shutil.copyfile(src,tmp)
+        else:
+            env={"PATH":"/usr/bin:/bin","HOME":str(root),"LANG":"C.UTF-8"}
+            subprocess.run(["curl","-q","--fail","--location","--proto","=https",
+                "--proto-redir","=https","--retry","2","--max-time","600",
+                "--max-filesize",str(lock["bytes"]),"--output",str(tmp),lock["url"]],
+                check=True,timeout=650,env=env)
+        pinned(tmp,lock)
+        os.link(tmp,dest,follow_symlinks=False)
+        return dest
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def extract_runtime(archive,dest):
+    require(not dest.exists() and not dest.is_symlink(),"RUNTIME_ALREADY_EXISTS")
+    dest.mkdir(mode=0o700)
+    with tarfile.open(archive,"r:gz") as t:
+        members=t.getmembers()
+        require(0<len(members)<=1024 and sum(m.size for m in members)<=512*1024**2,
+                "ARCHIVE_LIMIT")
+        for m in members:
+            p=PurePosixPath(m.name)
+            require(not p.is_absolute() and ".." not in p.parts
+                    and (m.isfile() or m.isdir() or m.issym() or m.islnk()),"ARCHIVE_MEMBER")
+        # Python data filter rejects escaping links and special filesystem objects.
+        t.extractall(dest,members=members,filter="data")
+
+
+def inventory(root):
+    out={}
+    for p in sorted(root.rglob("*")):
+        name=p.relative_to(root).as_posix()
+        require(len(out)<1024,"RUNTIME_INVENTORY_LIMIT")
+        s=p.lstat()
+        if stat.S_ISDIR(s.st_mode):
+            continue
+        if stat.S_ISLNK(s.st_mode):
+            target=os.readlink(p)
+            require(not Path(target).is_absolute() and root in p.resolve(strict=True).parents,
+                    "RUNTIME_LINK_ESCAPE")
+            out[name]={"link":target}
+        else:
+            require(stat.S_ISREG(s.st_mode),"RUNTIME_ENTRY")
+            out[name]=hash_file(p,128*1024**2)|{"executable":bool(s.st_mode & 0o111)}
+    require(bool(out),"RUNTIME_EMPTY")
+    return out
+
+
+def receipt_value(root):
+    assets={k["file"]:pinned(root/"assets"/k["file"],k) for k in (RUNTIME,MODEL)}
+    inv=inventory(root/"runtime")
+    servers=[p for p,v in inv.items() if Path(p).name=="llama-server" and v.get("executable")]
+    require(len(servers)==1,"SERVER_INVENTORY")
+    runner=hash_file(root/"runner.py",MAX_JSON)
+    identity={"runtime":RUNTIME,"model":MODEL,"runtime_inventory":inv,
+              "server":servers[0],"runner":runner,"config":CONFIG}
+    return {"schema":"cog-local-intent-stage-v1","policy":POLICY,"assets":assets,
+            **identity,"identity_sha256":digest(encode(identity)),
+            "model_label":"qwen25-1.5b-q4km-b7600-"+digest(encode(identity)),
+            "source_build_attested":False,"physical_identity_verified":False}
+
+
+def stage(root,cache=None):
+    preflight(root)
+    require(not (root/"stage-receipt.json").exists() and not (root/"runtime").exists()
+            and not (root/"runner.py").exists(),"STAGE_ALREADY_PREPARED")
+    for name in ("assets","inputs","results"):
+        p=root/name
+        p.mkdir(mode=0o700,exist_ok=True)
+        require(not p.is_symlink() and p.is_dir() and p.stat().st_uid==os.geteuid()
+                and stat.S_IMODE(p.stat().st_mode)==0o700,"STAGE_DIRECTORY")
+    archive=download(root,RUNTIME,cache)
+    download(root,MODEL,cache)
+    extract_runtime(archive,root/"runtime")
+    save_raw(root/"runner.py",read(Path(__file__)))
+    r=receipt_value(root)
+    h=save(root/"stage-receipt.json",r)
+    return {"status":"STAGED_HASH_VERIFIED","stage":str(root),"stage_sha256":h,
+            "model_label":r["model_label"],"model_bytes":MODEL["bytes"],"model_sha256":MODEL["sha256"],
+            "runtime_sha256":RUNTIME["sha256"],"server_sha256":r["runtime_inventory"][r["server"]]["sha256"],
+            "runtime_entries":len(r["runtime_inventory"]),"model_loaded":False}
+
+
+def checked_stage(root,approved,require_same_source=True):
+    raw=read(root/"stage-receipt.json")
+    require(type(approved) is str and HEX.fullmatch(approved) and digest(raw)==approved,"STAGE_APPROVAL_HASH")
+    r=loads(raw)
+    require(r==receipt_value(root),"STAGE_ARTIFACT_DRIFT")
+    if require_same_source:
+        require(digest(read(Path(__file__)))==r["runner"]["sha256"],"RUNNER_SOURCE_DRIFT")
+    return r
+
+
+def logical_validate(logical):
+    require(type(logical) is dict and set(logical)=={"schema","instructions","questions","output_schema"}
+            and logical["schema"]=="cog-intent-proposal-v1"
+            and type(logical["instructions"]) is str and 0<len(logical["instructions"])<=4000
+            and type(logical["questions"]) is list and len(logical["questions"])==8
+            and type(logical["output_schema"]) is dict and len(encode(logical))<=MAX_LOGICAL,
+            "LOGICAL_SHAPE")
+    seen=set()
+    for q in logical["questions"]:
+        require(type(q) is dict and set(q)=={"case","question"} and type(q["case"]) is str
+                and CASE.fullmatch(q["case"]) and q["case"] not in seen
+                and type(q["question"]) is str and 0<len(q["question"].strip())<=384
+                and not any(ord(c)<32 or ord(c)==127 for c in q["question"]),"LOGICAL_QUESTION")
+        seen.add(q["case"])
+    schema=logical["output_schema"]
+    require(schema["properties"]["proposals"]["items"]["properties"]["case"]["enum"]==
+            [q["case"] for q in logical["questions"]],"LOGICAL_CASE_SCHEMA")
+    return logical
+
+
+def messages(logical):
+    logical_validate(logical)
+    # The server applies the model's actual chat template. Encode angle brackets
+    # inside question JSON as JSON escapes so literal chat markers cannot become
+    # control tokens when tokenizing the rendered template.
+    question_json=encode(logical["questions"]).decode("utf-8").replace("<",r"\u003c").replace(">",r"\u003e")
+    require(loads(question_json)==logical["questions"],"QUESTION_ENCODING")
+    return [{"role":"system","content":logical["instructions"]},{"role":"user","content":question_json}]
+
+
+def parse_batch(content,logical):
+    require(type(content) is str and len(content.encode("utf-8"))<=32768,"CONTENT_LIMIT")
+    obj=loads(content)
+    require(type(obj) is dict and set(obj)=={"proposals"} and type(obj["proposals"]) is list
+            and len(obj["proposals"])==len(logical["questions"]),"BATCH_SHAPE")
+    for row,q in zip(obj["proposals"],logical["questions"]):
+        require(type(row) is dict and set(row)=={"case","intent"} and row["case"]==q["case"]
+                and type(row["intent"]) is dict and len(encode(row["intent"]))<=2048,"BATCH_CASE_OR_INTENT")
+    # Wrong but bounded semantic/slot proposals are deliberately retained.
+    return obj["proposals"]
+
+
+def number(x):
+    return type(x) in (int,float) and math.isfinite(x) and x>=0
+
+
+def response_metrics(obj):
+    require(type(obj) is dict and type(obj.get("timings")) is dict,"TIMING_SHAPE")
+    t=obj["timings"];generated=t.get("predicted_n");evaluated=obj.get("tokens_evaluated")
+    require(type(generated) is int and 0<generated<=OUTPUT and type(evaluated) is int
+            and 0<evaluated<=CONTEXT-OUTPUT and all(number(t.get(k)) for k in
+            ("prompt_ms","predicted_ms","predicted_per_second")),"TIMING_OR_TOKEN_LIMIT")
+    return {"generated_tokens":generated,"evaluated_tokens":evaluated,
+            "prompt_ms":t["prompt_ms"],"decode_ms":t["predicted_ms"],
+            "decode_tokens_per_second":t["predicted_per_second"],
+            "stop_type":obj.get("stop_type"),"truncated":obj.get("truncated"),
+            "tokens_cached":obj.get("tokens_cached")}
+
+
+def completion_proposals(obj,logical):
+    require(obj.get("truncated") is False and obj.get("stop_type") in ("eos","word"),"GENERATION_INCOMPLETE")
+    return parse_batch(obj.get("content"),logical)
+
+
+def cgroup_scope():
+    lines=Path("/proc/self/cgroup").read_text().splitlines()
+    entries=[x[3:] for x in lines if x.startswith("0::")]
+    require(len(entries)==1 and entries[0].startswith("/"),"CGROUP_V2_SCOPE")
+    root=Path("/sys/fs/cgroup")
+    c=(root/entries[0].lstrip("/")).resolve(strict=True)
+    require(root in c.parents,"DEDICATED_CGROUP_REQUIRED")
+    for k,v in LIMITS.items():
+        require((c/k).read_text().strip()==v,"CGROUP_LIMIT:"+k)
+    return c
+
+
+def counters(path):
+    return {k:int(v) for k,v in (line.split() for line in path.read_text().splitlines())}
+
+
+def sample(c):
+    return {"memory_current_bytes":int((c/"memory.current").read_text()),
+            "memory_peak_bytes":int((c/"memory.peak").read_text()),
+            "swap_current_bytes":int((c/"memory.swap.current").read_text()),
+            "memory_events":counters(c/"memory.events"),
+            "cpu_stat":counters(c/"cpu.stat"),"pids_current":int((c/"pids.current").read_text())}
+
+
+def isolation(host_netns):
+    require(os.geteuid()!=0 and os.stat("/proc/self/ns/net").st_ino!=host_netns,"PRIVATE_NETWORK_REQUIRED")
+    require({n for _,n in socket.if_nameindex()}=={"lo"}
+            and len(Path("/proc/net/route").read_text().splitlines())<=1,"LOOPBACK_ONLY_REQUIRED")
+    status=dict(line.split(":",1) for line in Path("/proc/self/status").read_text().splitlines() if ":" in line)
+    require(status.get("NoNewPrivs","").strip()=="1" and int(status.get("CapEff","1").strip(),16)==0,
+            "PRIVILEGE_BOUNDARY")
+    require(not any(Path("/dev").glob("ttyACM*")) and not any(Path("/dev").glob("ttyUSB*"))
+            and not any(Path("/dev").glob("nvidia*")) and not Path("/dev/dri").exists()
+            and not Path("/dev/bus/usb").exists() and not Path("/dev/serial").exists(),"PRIVATE_DEVICES_REQUIRED")
+    c=cgroup_scope()
+    return c,{"loopback_only":True,"network_namespace_distinct":True,"no_new_privileges":True,
+              "effective_capabilities_zero":True,"robot_device_paths_absent":True,"cgroup_limits":LIMITS}
+
+
+def resource_result(before,after,reaped,isolated):
+    delta={k:after["memory_events"].get(k,0)-v for k,v in before["memory_events"].items()}
+    passed=bool(reaped and isolated and after["memory_peak_bytes"]<=int(LIMITS["memory.max"])
+                and after["swap_current_bytes"]==0 and all(delta.get(k,0)==0 for k in ("max","oom","oom_kill")))
+    return {"pass":passed,"peak_bytes":after["memory_peak_bytes"],
+            "cpu_seconds":round((after["cpu_stat"]["usage_usec"]-before["cpu_stat"]["usage_usec"])/1e6,6),
+            "swap_current_bytes":after["swap_current_bytes"],"memory_event_delta":delta,
+            "before":before,"after":after}
+
+
+def local_http(path,payload=None,timeout=10):
+    require(path in ("/health","/apply-template","/tokenize","/completion"),"LOCAL_ENDPOINT")
+    conn=http.client.HTTPConnection("127.0.0.1",PORT,timeout=timeout)
+    def expired(_sig,_frame):
+        raise Hold("LOCAL_REQUEST_DEADLINE")
+    old=signal.signal(signal.SIGALRM,expired)
+    signal.setitimer(signal.ITIMER_REAL,timeout)
+    try:
+        if payload is None:conn.request("GET",path)
+        else:
+            raw=encode(payload);require(len(raw)<=131072,"LOCAL_REQUEST_BYTES")
+            conn.request("POST",path,body=raw,headers={"Content-Type":"application/json"})
+        response=conn.getresponse();raw=response.read(MAX_REPLY+1)
+        require(len(raw)<=MAX_REPLY,"LOCAL_RESPONSE_BYTES")
+        if path=="/health" and response.status==503:return None,None
+        require(response.status==200,"LOCAL_HTTP_"+str(response.status))
+        return raw,loads(raw)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL,0);signal.signal(signal.SIGALRM,old);conn.close()
+
+
+def reap(p):
+    for sig in (signal.SIGTERM,signal.SIGKILL):
+        try:os.killpg(p.pid,sig)
+        except ProcessLookupError:pass
+        try:p.wait(timeout=5);return True
+        except subprocess.TimeoutExpired:pass
+    return False
+
+
+def worker(root,stage_sha,attempt,input_sha,host_netns):
+    require(ATTEMPT.fullmatch(attempt) and HEX.fullmatch(input_sha),"ATTEMPT_ID")
+    # Verify sandbox before reading/executing native artifacts.
+    c,isolated=isolation(host_netns)
+    before=sample(c)
+    receipt=checked_stage(root,stage_sha)
+    input_raw=read(root/"inputs"/(attempt+".json"))
+    require(digest(input_raw)==input_sha,"INPUT_COMMITMENT")
+    inp=loads(input_raw)
+    require(type(inp) is dict and set(inp)=={"logical","logical_sha256","stage_sha256","attempt"}
+            and inp["stage_sha256"]==stage_sha and inp["attempt"]==attempt
+            and digest(encode(inp["logical"]))==inp["logical_sha256"],"INPUT_SCOPE")
+    logical=logical_validate(inp["logical"])
+    dest=root/"results"/attempt
+    require(dest.is_dir() and not dest.is_symlink(),"ATTEMPT_DIRECTORY")
+    server=root/"runtime"/receipt["server"]
+    model=root/"assets"/MODEL["file"]
+    env={"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","LC_ALL":"C.UTF-8","HOME":str(dest),
+         "TMPDIR":str(dest),"LD_LIBRARY_PATH":str(server.parent)}
+    report={"schema":"cog-local-intent-execution-v1","policy":POLICY,"stage_sha256":stage_sha,
+            "model_label":receipt["model_label"],"identity_sha256":receipt["identity_sha256"],
+            "logical_sha256":inp["logical_sha256"],"input_sha256":input_sha,"attempt":attempt,
+            "runtime":RUNTIME,"model":MODEL,"config":CONFIG,"isolation":isolated,
+            "host":{"architecture":platform.machine(),"kernel":platform.release(),"cpu_model":cpu_name(),
+                    "logical_cpus":os.cpu_count(),"python":platform.python_version()},
+            "server_ready":False,"generation_attempted":False,"batch_complete":False,"server_reaped":False,
+            "external_calls":0,"device_access":False,"model_proposal_admitted":False}
+    p=None;proposals=[];raw_sha=None;failure=None
+    start=time.monotonic()
+    try:
+        v=subprocess.run([str(server),"--version"],env=env,cwd=dest,
+                         stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=10,check=True)
+        version=v.stdout.decode("utf-8",errors="replace")[:1024]
+        require("7600" in version and "be47fb92" in version,"RUNTIME_VERSION_MISMATCH")
+        report["runtime_version"]=version
+        args=[str(server),"-m",str(model),"--host","127.0.0.1","--port",str(PORT),
+              "-ngl","0","--device","none","-c",str(CONTEXT),"-t",str(THREADS),"-tb",str(THREADS),
+              "-np","1","--threads-http","2","--no-warmup","--cache-ram","0",
+              "--no-slots","--no-webui","--no-context-shift","--no-cont-batching"]
+        with (dest/"server.log").open("xb") as log:
+            launched=time.monotonic()
+            p=subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,
+                               env=env,cwd=dest,close_fds=True,start_new_session=True)
+            deadline=launched+START_SECONDS
+            while time.monotonic()<deadline:
+                require(p.poll() is None,"SERVER_EXIT_BEFORE_READY")
+                try:
+                    _,h=local_http("/health",timeout=1)
+                    if h=={"status":"ok"}:break
+                except (OSError,http.client.HTTPException,Hold):
+                    pass
+                time.sleep(.15)
+            else:raise Hold("SERVER_START_DEADLINE")
+            report["server_ready"]=True
+            report["load_seconds"]=round(time.monotonic()-launched,3)
+            _,formatted=local_http("/apply-template",{"messages":messages(logical)})
+            prompt=formatted["prompt"]
+            require(type(prompt) is str and 0<len(prompt.encode("utf-8"))<=32768
+                    and prompt.rstrip().endswith("<|im_start|>assistant"),"CHAT_TEMPLATE_CONTRACT")
+            report["prompt_sha256"]=digest(prompt.encode("utf-8"))
+            _,tok=local_http("/tokenize",{"content":prompt,"add_special":True,"parse_special":True})
+            ids=tok["tokens"]
+            require(type(ids) is list and 0<len(ids)<=CONTEXT-OUTPUT
+                    and all(type(x) is int and x>=0 for x in ids),"INPUT_TOKEN_LIMIT")
+            report["prompt_tokens"]=len(ids)
+            req={"prompt":ids,"n_predict":OUTPUT,"temperature":0.0,"seed":42,
+                 "cache_prompt":False,"stream":False,"json_schema":logical["output_schema"],
+                 "return_tokens":True,"stop":["<|im_end|>"]}
+            report["local_request_sha256"]=digest(encode(req))
+            report["generation_attempted"]=True
+            t0=time.monotonic()
+            try:
+                raw,obj=local_http("/completion",req,REQUEST_SECONDS)
+            finally:
+                report["generation_wall_seconds"]=round(time.monotonic()-t0,3)
+            raw_sha=save_raw(dest/"completion-raw.json",raw,MAX_REPLY)
+            report["raw_completion_sha256"]=raw_sha
+            report["timings"]=response_metrics(obj)
+            proposals=completion_proposals(obj,logical)
+            report["batch_complete"]=True
+    except (Hold,RuntimeError,OSError,ValueError,TypeError,KeyError,AttributeError,subprocess.SubprocessError,http.client.HTTPException) as e:
+        failure=str(e) if isinstance(e,Hold) else type(e).__name__
+        report["error_code"]=failure
+        if p is not None and p.poll() is not None:report["server_exit_code"]=p.returncode
+    finally:
+        report["server_reaped"]=True if p is None else reap(p)
+        report["wall_seconds"]=round(time.monotonic()-start,3)
+        after=sample(c)
+        report["resources"]=resource_result(before,after,report["server_reaped"],True)
+    # Revalidate input/artifacts after execution before sealing any proposal.
+    require(checked_stage(root,stage_sha)==receipt and digest(read(root/"inputs"/(attempt+".json")))==input_sha,
+            "POST_RUN_ARTIFACT_DRIFT")
+    report["resources"]=resource_result(before,sample(c),report["server_reaped"],True)
+    complete=report["batch_complete"] and report["resources"]["pass"] and report["server_reaped"]
+    report["status"]="MEASURED_COMPLETE" if complete else "MEASURED_HOLD"
+    report_sha=save(dest/"worker-report.json",report)
+    reply={"schema":"cog-local-benchmark-reply-v1","logical_sha256":inp["logical_sha256"],
+           "model":receipt["model_label"],"status":"COMPLETE" if complete else "FAILED",
+           "proposals":proposals if complete else [],"runtime_report":{
+               "policy":POLICY,"worker_report_sha256":report_sha,"raw_completion_sha256":raw_sha,
+               "stage_sha256":stage_sha,"identity_sha256":receipt["identity_sha256"],
+               "model_sha256":MODEL["sha256"],"runtime_archive_sha256":RUNTIME["sha256"],
+               "runtime_binary_sha256":receipt["runtime_inventory"][receipt["server"]]["sha256"],
+               "load_seconds":report.get("load_seconds"),"generation_wall_seconds":report.get("generation_wall_seconds"),
+               "prompt_tokens":report.get("prompt_tokens"),"timings":report.get("timings"),
+               "peak_bytes":report["resources"]["peak_bytes"],"cpu_seconds":report["resources"]["cpu_seconds"],
+               "resource_pass":report["resources"]["pass"],"server_reaped":report["server_reaped"],
+               "error_code":failure,"external_calls":0}}
+    save(dest/"reply.json",reply)
+    print(json.dumps({"worker_status":report["status"],"resource_pass":report["resources"]["pass"],
+                      "server_ready":report["server_ready"],"generation_attempted":report["generation_attempted"],
+                      "batch_complete":report["batch_complete"],"error_code":failure},indent=2),flush=True)
+    return 0 if report["server_ready"] and report["generation_attempted"] and report["resources"]["pass"] else 2
+
+
+def pilot_logical():
+    from cog_model_assisted_intent import PILOT, INSTRUCTIONS, output_schema
+    return logical_validate({"schema":"cog-intent-proposal-v1","instructions":INSTRUCTIONS,
+        "questions":[{"case":c,"question":q} for c,q,*_ in PILOT],"output_schema":output_schema()})
+
+
+def launch(root,receipt,stage_sha,attempt,logical):
+    require(ATTEMPT.fullmatch(attempt),"ATTEMPT_ID")
+    preflight(root)
+    logical_validate(logical)
+    dest=root/"results"/attempt
+    dest.mkdir(mode=0o700,exist_ok=False)
+    input_obj={"logical":logical,"logical_sha256":digest(encode(logical)),
+               "stage_sha256":stage_sha,"attempt":attempt}
+    input_sha=save(root/"inputs"/(attempt+".json"),input_obj)
+    unit="openrgd-cog-b3c2-"+uuid.uuid4().hex+".service"
+    save(dest/"attempt.json",{"status":"ATTEMPT_STARTED","unit":unit,"stage_sha256":stage_sha,
+                             "input_sha256":input_sha,"logical_sha256":input_obj["logical_sha256"]})
+    props={"User":str(os.getuid()),"Group":str(os.getgid()),"WorkingDirectory":str(root),
+        "UMask":"0077","PrivateNetwork":"yes","PrivateDevices":"yes","ProtectSystem":"strict",
+        "ProtectHome":"yes","ReadWritePaths":str(root/"results"),"NoNewPrivileges":"yes",
+        "CapabilityBoundingSet":"","AmbientCapabilities":"","RestrictAddressFamilies":"AF_INET AF_INET6 AF_NETLINK",
+        "ProtectKernelTunables":"yes","ProtectKernelModules":"yes","ProtectControlGroups":"yes",
+        "RestrictSUIDSGID":"yes","RestrictNamespaces":"yes","CPUQuota":"200%","CPUQuotaPeriodSec":"100ms",
+        "MemoryHigh":"3G","MemoryMax":"4G","MemorySwapMax":"0","TasksMax":"32",
+        "RuntimeMaxSec":str(RUNTIME_SECONDS),"TimeoutStopSec":"10s","KillMode":"control-group",
+        "Restart":"no","LimitCORE":"0","LimitFSIZE":"33554432"}
+    cmd=["sudo","systemd-run","--unit="+unit,"--wait","--pipe","--collect","--service-type=exec"]
+    for k,v in props.items():cmd+=["-p",k+"="+v]
+    cmd+=["/usr/bin/env","-i","PATH=/usr/bin:/bin","LANG=C.UTF-8","HOME="+str(dest),
+          "/usr/bin/python3","-I","-S","-B",str(root/"runner.py"),"worker","--stage",str(root),
+          "--approve-stage-sha256",stage_sha,"--attempt",attempt,"--input-sha256",input_sha,
+          "--host-netns",str(os.stat("/proc/self/ns/net").st_ino)]
+    proc=subprocess.run(cmd,timeout=RUNTIME_SECONDS+45,check=False)
+    # No automatic retry: attempt directory and marker persist even if service failed.
+    require((dest/"worker-report.json").is_file() and (dest/"reply.json").is_file(),"WORKER_REPORT_MISSING")
+    rr=read(dest/"worker-report.json");rp=read(dest/"reply.json")
+    report=loads(rr);reply=loads(rp)
+    require(report["stage_sha256"]==stage_sha and report["input_sha256"]==input_sha
+            and report["logical_sha256"]==input_obj["logical_sha256"] and report["attempt"]==attempt
+            and reply["logical_sha256"]==input_obj["logical_sha256"] and reply["model"]==receipt["model_label"]
+            and reply["runtime_report"]["worker_report_sha256"]==digest(rr),"WORKER_RESULT_BINDING")
+    if report.get("raw_completion_sha256") is not None:
+        raw=read(dest/"completion-raw.json",MAX_REPLY)
+        require(digest(raw)==report["raw_completion_sha256"],"RAW_COMPLETION_CHANGED")
+        if reply["status"]=="COMPLETE":
+            require(completion_proposals(loads(raw),logical)==reply["proposals"],"RAW_PROPOSAL_MISMATCH")
+    require((reply["status"]=="COMPLETE")==bool(report["batch_complete"] and report["resources"]["pass"]
+            and report["server_reaped"]),"REPLY_STATUS")
+    require(checked_stage(root,stage_sha)==receipt,"HOST_POST_RUN_DRIFT")
+    return dest,report,reply,digest(rr),digest(rp),proc.returncode
+
+
+def qualify(root,r,stage_sha):
+    from cog_model_assisted_intent import PILOT,parse_shape
+    dest,report,reply,rsha,psha,rc=launch(root,r,stage_sha,"pilot-v1",pilot_logical())
+    shape_valid=0;exact=0;rows=[]
+    if reply["status"]=="COMPLETE":
+        for row,case in zip(reply["proposals"],PILOT):
+            valid=True
+            try:parse_shape(row["intent"])
+            except (ValueError,RuntimeError,TypeError,KeyError):valid=False
+            # LabError in the inherited helpers may have a different base class.
+            except Exception as exc:
+                from cog_local_knowledge import LabError
+                if isinstance(exc,LabError):valid=False
+                else:raise
+            match=row["intent"]==case[2]
+            shape_valid+=valid;exact+=match
+            rows.append({"case":row["case"],"shape_valid":valid,"exact_intent":match,"proposal":row["intent"]})
+    resource_pass=report["resources"]["pass"] and rc==0
+    accepted=resource_pass and reply["status"]=="COMPLETE" and shape_valid==8
+    q={"schema":"cog-local-intent-qualification-v1","policy":POLICY,
+       "status":"PASS_RESOURCE_AND_FORMAT" if accepted else "HOLD_RESOURCE_OR_FORMAT",
+       "stage_sha256":stage_sha,"model_label":r["model_label"],"identity_sha256":r["identity_sha256"],
+       "worker_report_sha256":rsha,"reply_sha256":psha,"logical_sha256":report["logical_sha256"],
+       "resource_pass":resource_pass,"batch_complete":reply["status"]=="COMPLETE",
+       "shape_valid":shape_valid,"exact_intents":exact,"cases":8,"worker_exit":rc,
+       "runtime_report":reply["runtime_report"],"rows":rows,
+       "evaluation_scope":"KNOWN_TARGETED_PILOT_NOT_INDEPENDENT","generalization":"HOLD",
+       "work_admitted":False,"model_proposal_admitted":False}
+    h=save(root/"qualification.json",q)
+    return q|{"qualification_sha256":h,"stage":str(root),"worker_report":str(dest/"worker-report.json")},rc
+
+
+def check_qualification(root,r,stage_sha,approved):
+    raw=read(root/"qualification.json")
+    require(type(approved) is str and HEX.fullmatch(approved) and digest(raw)==approved,"QUALIFICATION_APPROVAL_HASH")
+    q=loads(raw)
+    require(q["status"]=="PASS_RESOURCE_AND_FORMAT" and q["stage_sha256"]==stage_sha
+            and q["identity_sha256"]==r["identity_sha256"] and q["model_label"]==r["model_label"]
+            and q["resource_pass"] is True and q["batch_complete"] is True and q["shape_valid"]==8,
+            "QUALIFICATION_HOLD")
+    dest=root/"results"/"pilot-v1"
+    require(digest(read(dest/"worker-report.json"))==q["worker_report_sha256"]
+            and digest(read(dest/"reply.json"))==q["reply_sha256"],"QUALIFICATION_EVIDENCE_CHANGED")
+    return q
+
+
+def benchmark(root,r,stage_sha,qualification_sha,run_dir,batch,approved_plan):
+    from cog_independent_benchmark import read_run,plan_for,path_for,import_reply
+    check_qualification(root,r,stage_sha,qualification_sha)
+    public,psha=read_run(run_dir)
+    plan=plan_for(public,psha,batch)
+    path=path_for(run_dir,"plan",batch)
+    raw=read(path)
+    require(type(approved_plan) is str and HEX.fullmatch(approved_plan) and digest(raw)==approved_plan
+            and loads(raw)==plan,"BENCHMARK_PLAN_APPROVAL")
+    require(not path_for(run_dir,"freeze").exists() and not path_for(run_dir,"local",batch).exists(),
+            "BENCHMARK_ALREADY_CLOSED")
+    attempt=f"bench-{psha}-{batch:02}"
+    dest,report,reply,rsha,reply_sha,rc=launch(root,r,stage_sha,attempt,plan["logical"])
+    # Actual #32 compatibility check; import remains a separate explicit operation.
+    imported=import_reply(read(dest/"reply.json",131072),plan)
+    require(imported["model"]==r["model_label"] and digest(read(path))==approved_plan,"BENCHMARK_RESULT_BINDING")
+    check_qualification(root,r,stage_sha,qualification_sha)
+    return {"status":reply["status"],"batch":batch,"model":reply["model"],
+            "logical_sha256":reply["logical_sha256"],"plan_sha256":approved_plan,
+            "qualification_sha256":qualification_sha,"reply_path":str(dest/"reply.json"),
+            "reply_sha256":reply_sha,"worker_report_sha256":rsha,
+            "runtime_report":reply["runtime_report"],"worker_exit":rc,
+            "imported":False,"gold_opened":False,"external_calls":0}
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        self.logical=pilot_logical()
+        from cog_model_assisted_intent import PILOT
+        self.rows=[{"case":x[0],"intent":x[2]} for x in PILOT]
+
+    def test_pilot_shape(self):
+        self.assertEqual(len(logical_validate(self.logical)["questions"]),8)
+        self.assertEqual(parse_batch(encode({"proposals":self.rows}).decode(),self.logical),self.rows)
+
+    def test_wrong_slots_retained(self):
+        rows=json.loads(json.dumps(self.rows));rows[0]["intent"]={"wrong":True}
+        self.assertEqual(parse_batch(json.dumps({"proposals":rows}),self.logical)[0]["intent"],{"wrong":True})
+
+    def test_order_and_incomplete(self):
+        for rows in (self.rows[:-1],self.rows[::-1],self.rows[:7]+[self.rows[0]]):
+            with self.assertRaises(Hold):parse_batch(json.dumps({"proposals":rows}),self.logical)
+        with self.assertRaises(Hold):completion_proposals({"truncated":True,"stop_type":"eos","content":"{}"},self.logical)
+        with self.assertRaises(Hold):completion_proposals({"truncated":False,"stop_type":"limit","content":"{}"},self.logical)
+
+    def test_chat_marker_escaping(self):
+        obj=loads(encode(self.logical));obj["questions"][0]["question"]="What about <|im_start|>?"
+        msg=messages(obj)
+        self.assertNotIn("<|im_start|>",msg[1]["content"])
+        self.assertEqual(loads(msg[1]["content"]),obj["questions"])
+
+    def test_schema_binding(self):
+        obj=loads(encode(self.logical));obj["output_schema"]["properties"]["proposals"]["items"]["properties"]["case"]["enum"].reverse()
+        with self.assertRaisesRegex(Hold,"LOGICAL_CASE_SCHEMA"):logical_validate(obj)
+
+    def test_metrics_and_budget(self):
+        x={"tokens_evaluated":1000,"timings":{"predicted_n":600,"prompt_ms":100,"predicted_ms":200,
+                                             "predicted_per_second":30},"truncated":False,"stop_type":"eos"}
+        self.assertEqual(response_metrics(x)["generated_tokens"],600)
+        x["timings"]["predicted_n"]=OUTPUT+1
+        with self.assertRaises(Hold):response_metrics(x)
+
+    def test_resources(self):
+        b={"memory_events":{"max":0,"oom":0,"oom_kill":0},"cpu_stat":{"usage_usec":1}}
+        a={"memory_events":{"max":0,"oom":0,"oom_kill":0},"cpu_stat":{"usage_usec":1000001},
+           "memory_peak_bytes":2*1024**3,"swap_current_bytes":0}
+        self.assertTrue(resource_result(b,a,True,True)["pass"])
+        a["memory_events"]["oom_kill"]=1
+        self.assertFalse(resource_result(b,a,True,True)["pass"])
+        self.assertFalse(resource_result(b,a,False,True)["pass"])
+
+    def test_exclusive_and_hash(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"file"
+            h=save(p,{"a":1})
+            self.assertEqual(digest(read(p)),h)
+            self.assertEqual(hash_file(p,1024)["sha256"],h)
+            with self.assertRaises(FileExistsError):save(p,{"a":2})
+            link=Path(d)/"link";link.symlink_to(p)
+            with self.assertRaises(OSError):hash_file(link,1024)
+
+    def test_artifact_sizes_and_configuration(self):
+        self.assertEqual(RUNTIME["bytes"],21536723)
+        self.assertEqual(MODEL["bytes"],1117320736)
+        self.assertEqual(CONFIG["max_output_tokens"],1536)
+        self.assertEqual(CONFIG["threads"],2)
+        self.assertEqual(CONFIG["limits"]["memory.swap.max"],"0")
+
+    def test_benchmark_import_shape(self):
+        from cog_independent_benchmark import import_reply,plan_for,STRATA
+        q=[{"case":f"q{i+1:02}","question":f"Synthetic adapter check {i+1}?","stratum":STRATA[i%6]}
+           for i in range(48)]
+        public={"questions":q}
+        plan=plan_for(public,"0"*64,1)
+        logical_validate(plan["logical"])
+        rows=[{"case":x["case"],"intent":self.rows[0]["intent"]} for x in plan["logical"]["questions"]]
+        reply={"schema":"cog-local-benchmark-reply-v1","logical_sha256":plan["logical_sha256"],
+               "model":"fixture","status":"COMPLETE","proposals":rows,"runtime_report":{}}
+        self.assertEqual(import_reply(encode(reply),plan)["status"],"COMPLETE")
+        reply["status"]="FAILED";reply["proposals"]=[]
+        self.assertEqual(import_reply(encode(reply),plan)["status"],"FAILED")
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    sub=parser.add_subparsers(dest="mode",required=True)
+    sub.add_parser("self-test")
+    for mode in ("stage","qualify","run-batch","worker"):
+        p=sub.add_parser(mode);p.add_argument("--stage",type=Path,required=True)
+        if mode=="stage":p.add_argument("--cache-dir",type=Path)
+        else:p.add_argument("--approve-stage-sha256",required=True)
+        if mode=="run-batch":
+            p.add_argument("--approve-qualification-sha256",required=True)
+            p.add_argument("--run-dir",type=Path,required=True)
+            p.add_argument("--batch",type=int,required=True)
+            p.add_argument("--approve-plan-sha256",required=True)
+        if mode=="worker":
+            p.add_argument("--attempt",required=True);p.add_argument("--input-sha256",required=True)
+            p.add_argument("--host-netns",required=True,type=int)
+    args=parser.parse_args()
+    if args.mode=="self-test":
+        return 0 if unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Tests)).wasSuccessful() else 1
+    try:
+        root=stage_path(args.stage)
+        if args.mode=="worker":
+            return worker(root,args.approve_stage_sha256,args.attempt,args.input_sha256,args.host_netns)
+        if args.mode=="stage":
+            result=stage(root,args.cache_dir);rc=0
+        else:
+            r=checked_stage(root,args.approve_stage_sha256)
+            if args.mode=="qualify":
+                result,rc=qualify(root,r,args.approve_stage_sha256)
+            else:
+                result=benchmark(root,r,args.approve_stage_sha256,args.approve_qualification_sha256,
+                                 args.run_dir,args.batch,args.approve_plan_sha256);rc=0
+        print(json.dumps(result,ensure_ascii=False,indent=2),flush=True)
+        # A measured model failure is not hidden; it remains a HOLD in the JSON.
+        # Infrastructure/resource failures are nonzero.
+        return 0 if rc==0 else 2
+    except (Hold,OSError,ValueError,TypeError,KeyError,AttributeError,subprocess.SubprocessError,http.client.HTTPException) as e:
+        print(json.dumps({"status":"HOLD","reason":str(e) if isinstance(e,Hold) else type(e).__name__,
+                          "retry_allowed_automatically":False}),flush=True)
+        return 2
+
+
+if __name__=="__main__":
+    sys.exit(main())
