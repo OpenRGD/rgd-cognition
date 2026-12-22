@@ -93,7 +93,18 @@ CONFIG = {"context":CONTEXT, "max_output_tokens":OUTPUT, "threads":THREADS,
           "start_seconds":START_SECONDS,"request_seconds":REQUEST_SECONDS,
           "service_seconds":RUNTIME_SECONDS,"limits":LIMITS}
 HEX = re.compile(r"[a-f0-9]{64}\Z")
-ATTEMPT = re.compile(r"(?:pilot-v1|bench-[a-f0-9]{64}-0[1-6])\Z")
+DIAG_POLICY = "cog-ai-01b3c2a2-semantic-diagnostics-v1"
+DIAG_LOGICAL_SHA = "184a2904ea45551b2c8a753433ed2ed92539b2c39c2005985adcc51783169f4a"
+DIAG_QUESTION_SET_SHA = "f7536f3650322b31a8f71b584a0679bb851f934faa93a3837295c09016f5c7c3"
+DIAG_ARMS = {
+    "baseline": ("diag-baseline",),
+    "single": tuple(f"diag-single-{i:02}" for i in range(1,9)),
+    "schema_visible": ("diag-schema",),
+    "free": ("diag-free",),
+    "schema_visible_free": ("diag-schema-free",),
+}
+DIAG_ATTEMPTS = tuple(a for group in DIAG_ARMS.values() for a in group)
+ATTEMPT = re.compile(r"(?:pilot-v1|bench-[a-f0-9]{64}-0[1-6]|diag-baseline|diag-single-0[1-8]|diag-schema|diag-free|diag-schema-free)\Z")
 CASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}\Z")
 
 
@@ -315,11 +326,12 @@ def checked_stage(root,approved,require_same_source=True):
     return r
 
 
-def logical_validate(logical):
+def logical_validate(logical,expected_count=8):
+    require(expected_count in (1,8),"LOGICAL_COUNT_POLICY")
     require(type(logical) is dict and set(logical)=={"schema","instructions","questions","output_schema"}
             and logical["schema"]=="cog-intent-proposal-v1"
             and type(logical["instructions"]) is str and 0<len(logical["instructions"])<=4000
-            and type(logical["questions"]) is list and len(logical["questions"])==8
+            and type(logical["questions"]) is list and len(logical["questions"])==expected_count
             and type(logical["output_schema"]) is dict and len(encode(logical))<=MAX_LOGICAL,
             "LOGICAL_SHAPE")
     seen=set()
@@ -335,18 +347,22 @@ def logical_validate(logical):
     return logical
 
 
-def messages(logical):
-    logical_validate(logical)
+def messages(logical,expected_count=8,show_schema=False):
+    logical_validate(logical,expected_count)
     # The server applies the model's actual chat template. Encode angle brackets
     # inside question JSON as JSON escapes so literal chat markers cannot become
     # control tokens when tokenizing the rendered template.
     question_json=encode(logical["questions"]).decode("utf-8").replace("<",r"\u003c").replace(">",r"\u003e")
     require(loads(question_json)==logical["questions"],"QUESTION_ENCODING")
-    return [{"role":"system","content":logical["instructions"]},{"role":"user","content":question_json}]
+    system=logical["instructions"]
+    if show_schema:
+        # Exact output schema, no examples, expected answers or body facts.
+        system+="\n\nReturn an object conforming to this JSON Schema:\n"+encode(logical["output_schema"]).decode("utf-8")
+    return [{"role":"system","content":system},{"role":"user","content":question_json}]
 
 
-def template_request(logical):
-    data={"messages":messages(logical)}
+def template_request(logical,expected_count=8,show_schema=False):
+    data={"messages":messages(logical,expected_count,show_schema)}
     if MODEL_ID=="qwen3-4b":
         data["chat_template_kwargs"]={"enable_thinking":False}
     return data
@@ -362,6 +378,42 @@ def checked_prompt(prompt):
     else:
         require(prompt.rstrip().endswith("<|im_start|>assistant"),"CHAT_TEMPLATE_CONTRACT")
     return prompt
+
+
+def diagnostic_context(attempt,logical):
+    """Finite ablation only on the exact frozen development pilot, never #32."""
+    if not attempt.startswith("diag-"):
+        logical_validate(logical)
+        return logical,None
+    require(attempt in DIAG_ATTEMPTS and MODEL_ID=="qwen3-4b","DIAGNOSTIC_SCOPE")
+    logical_validate(logical)
+    require(digest(encode(logical))==DIAG_LOGICAL_SHA,"DIAGNOSTIC_PILOT_DRIFT")
+    arm=next(k for k,v in DIAG_ARMS.items() if attempt in v)
+    effective=loads(encode(logical))
+    if arm=="single":
+        i=int(attempt.rsplit("-",1)[1])-1
+        effective["questions"]=[effective["questions"][i]]
+        effective["output_schema"]["properties"]["proposals"]["items"]["properties"]["case"]["enum"]=[effective["questions"][0]["case"]]
+    n=len(effective["questions"])
+    logical_validate(effective,n)
+    return effective,{"policy":DIAG_POLICY,"arm":arm,"attempt":attempt,
+                      "cases":[q["case"] for q in effective["questions"]],
+                      "effective_logical_sha256":digest(encode(effective)),
+                      "show_schema":arm in ("schema_visible","schema_visible_free"),
+                      "constrained":arm not in ("free","schema_visible_free"),
+                      "expected_count":n,"output_tokens_per_request":OUTPUT}
+
+
+def completion_request(ids,logical,constrained=True):
+    req={"prompt":ids,"n_predict":OUTPUT,"temperature":0.0,"seed":42,
+         "cache_prompt":False,"stream":False,"return_tokens":True,"stop":["<|im_end|>"]}
+    if constrained:
+        req["json_schema"]=logical["output_schema"]
+    return req
+
+
+def diagnostic_reply_schema(diag):
+    return "cog-local-intent-diagnostic-reply-v1" if diag else "cog-local-benchmark-reply-v1"
 
 
 def parse_batch(content,logical):
@@ -489,7 +541,7 @@ def worker(root,stage_sha,attempt,input_sha,host_netns):
     require(type(inp) is dict and set(inp)=={"logical","logical_sha256","stage_sha256","attempt"}
             and inp["stage_sha256"]==stage_sha and inp["attempt"]==attempt
             and digest(encode(inp["logical"]))==inp["logical_sha256"],"INPUT_SCOPE")
-    logical=logical_validate(inp["logical"])
+    logical,diag=diagnostic_context(attempt,inp["logical"])
     dest=root/"results"/attempt
     require(dest.is_dir() and not dest.is_symlink(),"ATTEMPT_DIRECTORY")
     server=root/"runtime"/receipt["server"]
@@ -504,6 +556,9 @@ def worker(root,stage_sha,attempt,input_sha,host_netns):
                     "logical_cpus":os.cpu_count(),"python":platform.python_version()},
             "server_ready":False,"generation_attempted":False,"batch_complete":False,"server_reaped":False,
             "external_calls":0,"device_access":False,"model_proposal_admitted":False}
+    if diag:
+        report["diagnostic"]=diag
+        report["config"]=dict(CONFIG,schema_constraint="same_logical_json_schema" if diag["constrained"] else "none")
     p=None;proposals=[];raw_sha=None;failure=None
     start=time.monotonic()
     try:
@@ -534,19 +589,25 @@ def worker(root,stage_sha,attempt,input_sha,host_netns):
             else:raise Hold("SERVER_START_DEADLINE")
             report["server_ready"]=True
             report["load_seconds"]=round(time.monotonic()-launched,3)
-            _,formatted=local_http("/apply-template",template_request(logical))
+            t_request=template_request(logical,diag["expected_count"] if diag else 8,
+                                       diag["show_schema"] if diag else False)
+            if diag:
+                report["template_request_sha256"]=save_raw(dest/"template-request.json",encode(t_request))
+            _,formatted=local_http("/apply-template",t_request)
             prompt=checked_prompt(formatted["prompt"])
             report["template_checked"]=True
             report["prompt_sha256"]=digest(prompt.encode("utf-8"))
+            if diag:
+                save_raw(dest/"rendered-prompt.txt",prompt.encode("utf-8"))
             _,tok=local_http("/tokenize",{"content":prompt,"add_special":True,"parse_special":True})
             ids=tok["tokens"]
             require(type(ids) is list and 0<len(ids)<=CONTEXT-OUTPUT
                     and all(type(x) is int and x>=0 for x in ids),"INPUT_TOKEN_LIMIT")
             report["prompt_tokens"]=len(ids)
-            req={"prompt":ids,"n_predict":OUTPUT,"temperature":0.0,"seed":42,
-                 "cache_prompt":False,"stream":False,"json_schema":logical["output_schema"],
-                 "return_tokens":True,"stop":["<|im_end|>"]}
+            req=completion_request(ids,logical,diag["constrained"] if diag else True)
             report["local_request_sha256"]=digest(encode(req))
+            if diag:
+                save_raw(dest/"completion-request.json",encode(req))
             report["generation_attempted"]=True
             t0=time.monotonic()
             try:
@@ -574,7 +635,7 @@ def worker(root,stage_sha,attempt,input_sha,host_netns):
     complete=report["batch_complete"] and report["resources"]["pass"] and report["server_reaped"]
     report["status"]="MEASURED_COMPLETE" if complete else "MEASURED_HOLD"
     report_sha=save(dest/"worker-report.json",report)
-    reply={"schema":"cog-local-benchmark-reply-v1","logical_sha256":inp["logical_sha256"],
+    reply={"schema":diagnostic_reply_schema(diag),"logical_sha256":inp["logical_sha256"],
            "model":receipt["model_label"],"status":"COMPLETE" if complete else "FAILED",
            "proposals":proposals if complete else [],"runtime_report":{
                "policy":POLICY,"worker_report_sha256":report_sha,"raw_completion_sha256":raw_sha,
@@ -586,6 +647,8 @@ def worker(root,stage_sha,attempt,input_sha,host_netns):
                "peak_bytes":report["resources"]["peak_bytes"],"cpu_seconds":report["resources"]["cpu_seconds"],
                "resource_pass":report["resources"]["pass"],"server_reaped":report["server_reaped"],
                "error_code":failure,"external_calls":0}}
+    if diag:
+        reply["diagnostic"]=diag
     save(dest/"reply.json",reply)
     print(json.dumps({"worker_status":report["status"],"resource_pass":report["resources"]["pass"],
                       "server_ready":report["server_ready"],"generation_attempted":report["generation_attempted"],
@@ -602,7 +665,7 @@ def pilot_logical():
 def launch(root,receipt,stage_sha,attempt,logical):
     require(ATTEMPT.fullmatch(attempt),"ATTEMPT_ID")
     preflight(root)
-    logical_validate(logical)
+    effective,diag=diagnostic_context(attempt,logical)
     dest=root/"results"/attempt
     dest.mkdir(mode=0o700,exist_ok=False)
     input_obj={"logical":logical,"logical_sha256":digest(encode(logical)),
@@ -635,11 +698,25 @@ def launch(root,receipt,stage_sha,attempt,logical):
             and report["logical_sha256"]==input_obj["logical_sha256"] and report["attempt"]==attempt
             and reply["logical_sha256"]==input_obj["logical_sha256"] and reply["model"]==receipt["model_label"]
             and reply["runtime_report"]["worker_report_sha256"]==digest(rr),"WORKER_RESULT_BINDING")
+    require(reply["schema"]==diagnostic_reply_schema(diag)
+            and report.get("diagnostic")==diag and reply.get("diagnostic")==diag,"DIAGNOSTIC_RESULT_SCOPE")
+    if diag:
+        for key,name in (("template_request_sha256","template-request.json"),("prompt_sha256","rendered-prompt.txt"),
+                         ("local_request_sha256","completion-request.json")):
+            if key in report:
+                require(digest(read(dest/name))==report[key],"DIAGNOSTIC_INPUT_ARTIFACT_CHANGED")
+        if "template_request_sha256" in report:
+            require(loads(read(dest/"template-request.json"))==template_request(effective,diag["expected_count"],diag["show_schema"]),
+                    "DIAGNOSTIC_TEMPLATE_REQUEST_DRIFT")
+        if "local_request_sha256" in report:
+            actual_request=loads(read(dest/"completion-request.json"))
+            require(actual_request==completion_request(actual_request["prompt"],effective,diag["constrained"]),
+                    "DIAGNOSTIC_COMPLETION_REQUEST_DRIFT")
     if report.get("raw_completion_sha256") is not None:
         raw=read(dest/"completion-raw.json",MAX_REPLY)
         require(digest(raw)==report["raw_completion_sha256"],"RAW_COMPLETION_CHANGED")
         if reply["status"]=="COMPLETE":
-            require(completion_proposals(loads(raw),logical)==reply["proposals"],"RAW_PROPOSAL_MISMATCH")
+            require(completion_proposals(loads(raw),effective)==reply["proposals"],"RAW_PROPOSAL_MISMATCH")
     require((reply["status"]=="COMPLETE")==bool(report["batch_complete"] and report["resources"]["pass"]
             and report["server_reaped"]),"REPLY_STATUS")
     require(checked_stage(root,stage_sha)==receipt,"HOST_POST_RUN_DRIFT")
@@ -765,6 +842,136 @@ def evaluate_selection(root,r,stage_sha,q):
         "model_proposal_admitted":False,"external_calls":0,"work_admitted":False,"may_actuate":False}
     h=save(root/"selection-evaluation.json",verdict)
     return verdict|{"selection_evaluation_sha256":h}
+
+
+def field_diagnostics(score):
+    from cog_model_assisted_intent import PILOT,FIELDS
+    require(score["question_set_sha256"]==DIAG_QUESTION_SET_SHA,"DIAGNOSTIC_SCORE_SET")
+    counts={k:0 for k in FIELDS}
+    empty=0;missed_entities=0;present=0
+    for row,gold in zip(score["rows"],PILOT):
+        proposed=row["proposal"];expected=gold[2]
+        if type(proposed) is not dict:
+            continue
+        present+=1
+        for field in counts:
+            counts[field]+=field in proposed and proposed[field]==expected[field]
+        empty+=proposed.get("entities")==[]
+        missed_entities+=bool(expected["entities"]) and proposed.get("entities")!=expected["entities"]
+    return {"field_correct":counts,"denominator_per_field":8,"returned_proposals":present,
+            "empty_entities":empty,"wrong_or_missing_required_entities":missed_entities,
+            "required_entity_cases":sum(bool(x[2]["entities"]) for x in PILOT)}
+
+
+def summarize_arm(arm,attempts):
+    expected=DIAG_ARMS[arm]
+    require(tuple(x["attempt"] for x in attempts)==expected,"DIAGNOSTIC_ARM_ORDER")
+    proposals=[r for x in attempts if x["status"]=="COMPLETE" for r in x.get("proposals",[])]
+    score=score_pilot(proposals)
+    complete=all(x["status"]=="COMPLETE" and x.get("resource_pass") is True
+                 and x.get("server_reaped") is True and x.get("worker_exit")==0 for x in attempts)
+    metrics=[x.get("metrics",{}) for x in attempts]
+    def measured(key):
+        return [x[key] for x in metrics if number(x.get(key))]
+    def total(key):
+        v=measured(key)
+        return round(sum(v),6) if v else None
+    peak=measured("peak_bytes")
+    return {"arm":arm,"attempts_planned":len(expected),"attempts_measured":sum(x.get("measured",False) for x in attempts),
+            "attempts_completed":sum(x["status"]=="COMPLETE" for x in attempts),
+            "resource_format_status":"PASS_RESOURCE_AND_FORMAT" if complete and score["shape_valid"]==8 else "HOLD_RESOURCE_OR_FORMAT",
+            "screen":selection_criteria({"status":"PASS_RESOURCE_AND_FORMAT" if complete and score["shape_valid"]==8
+                                         else "HOLD_RESOURCE_OR_FORMAT"},score),
+            "semantic":score,"composition":field_diagnostics(score),
+            "metrics":{"load_seconds_sum":total("load_seconds"),"generation_wall_seconds_sum":total("generation_wall_seconds"),
+                       "cpu_seconds_sum":total("cpu_seconds"),"prompt_tokens_sum":total("prompt_tokens"),
+                       "generated_tokens_sum":total("generated_tokens"),
+                       "peak_bytes_max":max(peak) if peak else None,
+                       "attempts_with_generation_timing":len(measured("generation_wall_seconds"))},
+            "metric_scope":"SUM_OF_MEASURED_ATTEMPTS_NOT_IMPUTED; PEAK_MAX_NOT_SUM",
+            "attempt_ids":list(expected)}
+
+
+def pairwise(arms):
+    pairs=(("baseline","single"),("baseline","schema_visible"),("baseline","free"),
+           ("schema_visible","schema_visible_free"),("free","schema_visible_free"))
+    results=[]
+    for a,b in pairs:
+        x=arms[a]["semantic"]["rows"];y=arms[b]["semantic"]["rows"]
+        require([r["case"] for r in x]==[r["case"] for r in y],"DIAGNOSTIC_PAIR_CASES")
+        results.append({"reference":a,"variant":b,"full_correct_delta":arms[b]["semantic"]["full_correct"]-arms[a]["semantic"]["full_correct"],
+            "improved_cases":[j["case"] for i,j in zip(x,y) if not i["full_correct"] and j["full_correct"]],
+            "regressed_cases":[j["case"] for i,j in zip(x,y) if i["full_correct"] and not j["full_correct"]],
+            "slot_valid_delta":arms[b]["semantic"]["slot_valid"]-arms[a]["semantic"]["slot_valid"],
+            "complete_pair":arms[a]["attempts_completed"]==arms[a]["attempts_planned"] and
+                            arms[b]["attempts_completed"]==arms[b]["attempts_planned"]})
+    return results
+
+
+def diagnose(root,r,stage_sha):
+    require(MODEL_ID=="qwen3-4b","DIAGNOSTIC_MODEL_FIXED")
+    logical=pilot_logical()
+    require(digest(encode(logical))==DIAG_LOGICAL_SHA,"DIAGNOSTIC_PILOT_DRIFT")
+    require(all(not (root/"results"/a).exists() and not (root/"inputs"/(a+".json")).exists()
+                for a in DIAG_ATTEMPTS),"DIAGNOSTIC_ATTEMPT_EXISTS")
+    plan={"schema":"cog-local-intent-diagnostic-plan-v1","policy":DIAG_POLICY,
+          "stage_sha256":stage_sha,"identity_sha256":r["identity_sha256"],
+          "model_sha256":MODEL["sha256"],"logical_sha256":DIAG_LOGICAL_SHA,
+          "question_set_sha256":DIAG_QUESTION_SET_SHA,"arms":DIAG_ARMS,"order":DIAG_ATTEMPTS,
+          "attempt_specs":[diagnostic_context(a,logical)[1] for a in DIAG_ATTEMPTS],
+          "no_independent_input":True,"no_admission":True}
+    plan_sha=save(root/"diagnostic-plan.json",plan)
+    attempts=[];blocked=False
+    for a in DIAG_ATTEMPTS:
+        _,diag=diagnostic_context(a,logical)
+        record={"attempt":a,"diagnostic":diag,"status":"NOT_EXECUTED","measured":False}
+        if blocked:
+            record["error_code"]="PREVIOUS_INFRASTRUCTURE_OR_CLEANUP_UNCERTAIN"
+        else:
+            try:
+                dest,w,reply,wh,rh,rc=launch(root,r,stage_sha,a,logical)
+                m=reply["runtime_report"]
+                metrics={k:m.get(k) for k in ("load_seconds","generation_wall_seconds","cpu_seconds","prompt_tokens","peak_bytes")}
+                if isinstance(m.get("timings"),dict):
+                    metrics["generated_tokens"]=m["timings"].get("generated_tokens")
+                    metrics["timings"]=m["timings"]
+                record.update({"status":reply["status"],"measured":True,"worker_exit":rc,
+                    "worker_report_sha256":wh,"reply_sha256":rh,
+                    "raw_completion_sha256":w.get("raw_completion_sha256"),
+                    "prompt_sha256":w.get("prompt_sha256"),"template_request_sha256":w.get("template_request_sha256"),
+                    "completion_request_sha256":w.get("local_request_sha256"),
+                    "resource_pass":w["resources"]["pass"],"server_reaped":w["server_reaped"],
+                    "error_code":w.get("error_code"),"host":w["host"],"metrics":metrics,
+                    "proposals":reply["proposals"] if reply["status"]=="COMPLETE" and rc==0 else []})
+                if reply["status"]=="COMPLETE" and rc!=0:
+                    record["status"]="FAILED"
+                    record["error_code"]="WORKER_NONZERO"
+                if not w["server_reaped"]:
+                    blocked=True
+            except (Hold,OSError,ValueError,TypeError,KeyError,AttributeError,subprocess.SubprocessError,http.client.HTTPException) as exc:
+                # An incomplete unit/receipt may hide an unconfirmed cleanup. Stop
+                # subsequent attempts; preserve the denominator and evidence.
+                record["status"]="INFRASTRUCTURE_HOLD"
+                record["error_code"]=str(exc) if isinstance(exc,Hold) else type(exc).__name__
+                blocked=True
+        attempts.append(record)
+        print(json.dumps({"diagnostic_checkpoint":a,"status":record["status"],"error_code":record.get("error_code"),
+                          "generation_wall_seconds":record.get("metrics",{}).get("generation_wall_seconds")},ensure_ascii=False),flush=True)
+    by_attempt={x["attempt"]:x for x in attempts}
+    arms={arm:summarize_arm(arm,[by_attempt[a] for a in ids]) for arm,ids in DIAG_ARMS.items()}
+    # A measured semantic or JSON-format failure is a result, not a workflow error.
+    # An unconfirmed infrastructure/cleanup path remains nonzero.
+    status="DIAGNOSTICS_INCOMPLETE" if blocked else "DIAGNOSTICS_MEASURED_REVIEW_REQUIRED"
+    report={"schema":"cog-local-intent-diagnostics-v1","policy":DIAG_POLICY,"status":status,
+            "plan_sha256":plan_sha,"stage_sha256":stage_sha,"identity_sha256":r["identity_sha256"],
+            "model_id":MODEL_ID,"model_sha256":MODEL["sha256"],"runtime_archive_sha256":RUNTIME["sha256"],
+            "logical_sha256":DIAG_LOGICAL_SHA,"question_set_sha256":DIAG_QUESTION_SET_SHA,
+            "arms":arms,"paired":pairwise(arms),"attempts":attempts,
+            "experimental_scope":"KNOWN_EIGHT_CASE_DEVELOPMENT_PILOT_SINGLE_PASS_FIXED_ORDER",
+            "screen_not_admission":True,"selected_model":None,"independent_benchmark_opened":False,
+            "generalization":"HOLD","model_proposal_admitted":False,"external_calls":0,"may_actuate":False}
+    sha=save(root/"diagnostic-report.json",report)
+    return report|{"diagnostic_report_sha256":sha},2 if blocked else 0
 
 
 def check_qualification(root,r,stage_sha,approved):
@@ -900,6 +1107,67 @@ class Tests(unittest.TestCase):
         self.assertEqual(selection_criteria({"status":"PASS_RESOURCE_AND_FORMAT"},score),"HOLD_SEMANTIC")
         self.assertEqual(score_pilot([])["full_correct"],0)
 
+    def test_diagnostic_scope_and_singleton(self):
+        try:
+            select_model("qwen3-4b")
+            original=pilot_logical()
+            self.assertEqual(digest(encode(original)),DIAG_LOGICAL_SHA)
+            self.assertEqual(len(DIAG_ATTEMPTS),12)
+            for i in range(8):
+                sub,diag=diagnostic_context(f"diag-single-{i+1:02}",original)
+                self.assertEqual(sub["questions"],[original["questions"][i]])
+                self.assertEqual(sub["instructions"],original["instructions"])
+                self.assertEqual(sub["output_schema"]["properties"]["proposals"]["items"]["properties"]["case"]["enum"],
+                                 [original["questions"][i]["case"]])
+                self.assertTrue(diag["constrained"])
+                self.assertFalse(diag["show_schema"])
+                self.assertEqual(parse_batch(encode({"proposals":[self.rows[i]]}).decode(),sub),[self.rows[i]])
+                with self.assertRaises(Hold):logical_validate(sub)
+            changed=loads(encode(original));changed["questions"][0]["question"]="different"
+            with self.assertRaisesRegex(Hold,"DIAGNOSTIC_PILOT_DRIFT"):diagnostic_context("diag-baseline",changed)
+        finally:
+            select_model("qwen25-1.5b")
+        with self.assertRaisesRegex(Hold,"DIAGNOSTIC_SCOPE"):diagnostic_context("diag-baseline",pilot_logical())
+
+    def test_diagnostic_factor_isolation(self):
+        try:
+            select_model("qwen3-4b")
+            original=pilot_logical()
+            for a in ("diag-baseline","diag-schema","diag-free","diag-schema-free"):
+                effective,diag=diagnostic_context(a,original)
+                self.assertEqual(effective,original)
+                msg=template_request(effective,8,diag["show_schema"])
+                self.assertEqual(msg["messages"][1],messages(original)[1])
+                self.assertEqual(msg["chat_template_kwargs"],{"enable_thinking":False})
+                expected=original["instructions"]
+                if diag["show_schema"]:
+                    expected+="\n\nReturn an object conforming to this JSON Schema:\n"+encode(original["output_schema"]).decode()
+                self.assertEqual(msg["messages"][0]["content"],expected)
+                req=completion_request([1,2],effective,diag["constrained"])
+                self.assertEqual(req.pop("json_schema",None),original["output_schema"] if diag["constrained"] else None)
+                self.assertEqual(req,completion_request([1,2],original,False))
+            self.assertEqual(diagnostic_reply_schema(None),"cog-local-benchmark-reply-v1")
+            self.assertEqual(diagnostic_reply_schema({"arm":"baseline"}),"cog-local-intent-diagnostic-reply-v1")
+            with self.assertRaises(ValueError):parse_batch("here is the JSON:\n"+encode({"proposals":self.rows}).decode(),original)
+        finally:
+            select_model("qwen25-1.5b")
+
+    def test_diagnostic_denominator_and_metrics(self):
+        rows=[{"attempt":a,"status":"COMPLETE" if i==0 else "FAILED","measured":True,
+               "resource_pass":True,"server_reaped":True,"worker_exit":0,
+               "proposals":[self.rows[i]] if i==0 else [],
+               "metrics":{"generation_wall_seconds":2,"peak_bytes":100+i,"generated_tokens":3}}
+               for i,a in enumerate(DIAG_ARMS["single"])]
+        r=summarize_arm("single",rows)
+        self.assertEqual(r["semantic"]["cases"],8)
+        self.assertEqual(r["semantic"]["full_correct"],1)
+        self.assertEqual(r["composition"]["returned_proposals"],1)
+        self.assertEqual(r["composition"]["field_correct"]["operation"],1)
+        self.assertEqual(r["metrics"]["generation_wall_seconds_sum"],16)
+        self.assertEqual(r["metrics"]["peak_bytes_max"],107)
+        self.assertEqual(r["screen"],"HOLD_RESOURCE_OR_FORMAT")
+        self.assertEqual(r["attempts_completed"],1)
+
     def test_benchmark_import_shape(self):
         from cog_independent_benchmark import import_reply,plan_for,STRATA
         q=[{"case":f"q{i+1:02}","question":f"Synthetic adapter check {i+1}?","stratum":STRATA[i%6]}
@@ -919,7 +1187,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="mode",required=True)
     sub.add_parser("self-test")
-    for mode in ("stage","qualify","run-batch","worker"):
+    for mode in ("stage","qualify","diagnose","run-batch","worker"):
         p=sub.add_parser(mode);p.add_argument("--stage",type=Path,required=True)
         p.add_argument("--model-id",choices=tuple(MODELS),default="qwen25-1.5b")
         if mode=="stage":
@@ -951,6 +1219,8 @@ def main():
                 result,rc=qualify(root,r,args.approve_stage_sha256)
                 if MODEL_ID!="qwen25-1.5b":
                     result={"qualification":result,"selection":evaluate_selection(root,r,args.approve_stage_sha256,result)}
+            elif args.mode=="diagnose":
+                result,rc=diagnose(root,r,args.approve_stage_sha256)
             else:
                 require(MODEL_ID=="qwen25-1.5b","NEW_MODEL_SELECTION_OWNER_REVIEW_REQUIRED")
                 result=benchmark(root,r,args.approve_stage_sha256,args.approve_qualification_sha256,

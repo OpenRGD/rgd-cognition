@@ -1,0 +1,68 @@
+name: COG-AI-01B.3C.2A.2 semantic diagnostics
+on:
+  pull_request:
+    paths:
+      - 'scripts/cog_local_intent_runner.py'
+      - '.github/workflows/cog-ai-01b3c2a2.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --only-binary=:all: -r requirements/cog-ai-01b2.txt
+      - name: Frozen evaluator and diagnostic contract
+        run: |
+          .venv/bin/python -B scripts/cog_model_assisted_intent.py self-test
+          .venv/bin/python -B scripts/cog_independent_benchmark.py self-test
+          .venv/bin/python -B scripts/cog_local_intent_runner.py self-test
+          .venv/bin/python -B -O scripts/cog_local_intent_runner.py self-test
+      - name: Stage Qwen3 4B exact pinned CPU artifacts
+        run: |
+          set -euo pipefail
+          umask 077
+          STAGE="$(mktemp -d /var/tmp/openrgd-intent.XXXXXX)"
+          echo "DIAG_STAGE=$STAGE" >> "$GITHUB_ENV"
+          .venv/bin/python -B scripts/cog_local_intent_runner.py stage --stage "$STAGE" --model-id qwen3-4b
+      - name: Execute preregistered ablations
+        run: |
+          set -euo pipefail
+          umask 077
+          SHA="$(sha256sum "$DIAG_STAGE/stage-receipt.json" | cut -d ' ' -f 1)"
+          .venv/bin/python -B scripts/cog_local_intent_runner.py diagnose --stage "$DIAG_STAGE" --model-id qwen3-4b --approve-stage-sha256 "$SHA"
+      - name: Summarize diagnostics (no automatic selection)
+        if: ${{ !cancelled() }}
+        run: |
+          .venv/bin/python - <<'PY'
+          import json, os
+          from pathlib import Path
+          root=os.environ.get("DIAG_STAGE")
+          p=Path(root)/"diagnostic-report.json" if root else None
+          if not p or not p.is_file():
+              print(json.dumps({"status":"UNMEASURED_OR_INCOMPLETE","selected_model":None}))
+          else:
+              x=json.loads(p.read_bytes())
+              arms={}
+              for k,v in x["arms"].items():
+                  arms[k]={**{k2:v[k2] for k2 in ("screen","resource_format_status","attempts_planned","attempts_measured","attempts_completed","composition","metrics")},"semantic":{k2:v2 for k2,v2 in v["semantic"].items() if k2!="rows"}}
+              print(json.dumps({"status":x["status"],"logical_sha256":x["logical_sha256"],"arms":arms,"paired":x["paired"],"selected_model":None,"independent_benchmark_opened":False},indent=2))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && env.DIAG_STAGE != ''
+        with:
+          name: qwen3-4b-development-diagnostic-evidence
+          path: |
+            ${{ env.DIAG_STAGE }}/stage-receipt.json
+            ${{ env.DIAG_STAGE }}/diagnostic-plan.json
+            ${{ env.DIAG_STAGE }}/diagnostic-report.json
+            ${{ env.DIAG_STAGE }}/inputs/diag-*.json
+            ${{ env.DIAG_STAGE }}/results/diag-*/
+          if-no-files-found: warn
+          retention-days: 7
