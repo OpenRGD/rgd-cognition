@@ -127,7 +127,29 @@ FACTOR_INSTRUCTIONS = (
     "Do not replace an unavailable property with a known property. "
     "Return only the JSON object."
 )
-ATTEMPT = re.compile(r"(?:pilot-v1|bench-[a-f0-9]{64}-0[1-6]|diag-baseline|diag-single-0[1-8]|diag-schema|diag-free|diag-schema-free|compose-direct-exact|compose-factorized)\Z")
+ESCALATION_POLICY = "cog-ai-01b3c2a6-selective-review-v1"
+ESCALATION_ATTEMPT = "escalate-review"
+# These are new author-designed development questions, NOT the independent #32
+# file. The isolated worker has no facility for loading arbitrary questions.
+ESCALATION_QUESTIONS = (
+    ("n01","In the declared topology of wrist_roll what is its parent link?"),
+    ("n02","Nella topologia dichiarata di shoulder_pan mi interessa il link figlio."),
+    ("n03","From the declared topology of gripper_frame_joint tell me the joint type."),
+    ("n04","Della topologia dichiarata di elbow_flex mi serve il link padre."),
+    ("n05","For elbow_flex in the declared topology what is the material?"),
+    ("n06","Per la topologia dichiarata di wrist_flex vorrei il colore."),
+    ("n07","Within the declared topology for shoulder_pan please specify its mass."),
+    ("n08","Mi serve il tipo di giunto di shoulder_lift nella topologia dichiarata."),
+)
+# Exact #31 enums, checked against the inherited contract in host tests.
+ESCALATION_OPS = ("DESCRIBE","COUNT","LIST","LOOKUP","PATH","FIND","OBSERVE","RECALL","ACTION","UNKNOWN")
+ESCALATION_PROPS = ("BODY_STRUCTURE","DECLARED_JOINT_COUNT","DECLARED_FIXED_JOINT_COUNT",
+    "DECLARED_NONFIXED_JOINT_COUNT","DECLARED_LINK_COUNT","DECLARED_JOINTS","DECLARED_LINKS",
+    "JOINT_TYPE","NAME","PARENT_LINK","CHILD_LINK","TOPOLOGY","JOINT_TOPIC","JOINT_NAME_MATCH",
+    "LINK_PATH","MATERIAL","MASS","COLOR","DAMAGE_STATE","JOINT_POSITION","SENSOR_AVAILABILITY",
+    "SENSORY_OBSERVATION","CALIBRATION","ACTUATOR_BINDING","EXPERIENCE","UNSUPPORTED",
+    "VISUAL_OBSERVATION","DYNAMIC_EFFORT")
+ATTEMPT = re.compile(r"(?:pilot-v1|bench-[a-f0-9]{64}-0[1-6]|diag-baseline|diag-single-0[1-8]|diag-schema|diag-free|diag-schema-free|compose-direct-exact|compose-factorized|escalate-review)\Z")
 CASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}\Z")
 
 
@@ -425,8 +447,34 @@ def composition_context(attempt,logical):
                       "raw_intent_fields":2 if attempt=="compose-factorized" else 7}
 
 
+def escalation_logical():
+    questions=[{"case":c,"question":q} for c,q in ESCALATION_QUESTIONS]
+    return {"schema":"cog-intent-proposal-v1","instructions":FACTOR_INSTRUCTIONS,
+            "questions":questions,"output_schema":{"type":"object","additionalProperties":False,
+            "required":["proposals"],"properties":{"proposals":{"type":"array","minItems":8,"maxItems":8,
+            "items":{"type":"object","additionalProperties":False,"required":["case","intent"],
+            "properties":{"case":{"type":"string","enum":[x["case"] for x in questions]},
+            "intent":{"type":"object","additionalProperties":False,"required":["operation","property"],
+            "properties":{"operation":{"type":"string","enum":list(ESCALATION_OPS)},
+                          "property":{"type":"string","enum":list(ESCALATION_PROPS)}}}}}}}}}
+
+
+def escalation_context(attempt,logical):
+    require(attempt==ESCALATION_ATTEMPT and MODEL_ID=="qwen3-4b","ESCALATION_MODEL_SCOPE")
+    logical_validate(logical)
+    require(logical==escalation_logical(),"ESCALATION_INPUT_DRIFT")
+    return logical,{"policy":ESCALATION_POLICY,"arm":"selective-review","attempt":attempt,
+                   "cases":[q["case"] for q in logical["questions"]],
+                   "effective_logical_sha256":digest(encode(logical)),
+                   "show_schema":False,"constrained":True,"expected_count":8,
+                   "output_tokens_per_request":OUTPUT,"exact_proposal_count":8,
+                   "raw_intent_fields":2}
+
+
 def diagnostic_context(attempt,logical):
-    """Finite ablation only on the exact frozen development pilot, never #32."""
+    """Finite ablation only on exact frozen development requests, never #32."""
+    if attempt==ESCALATION_ATTEMPT:
+        return escalation_context(attempt,logical)
     if attempt.startswith("compose-"):
         return composition_context(attempt,logical)
     if not attempt.startswith("diag-"):
@@ -460,6 +508,8 @@ def completion_request(ids,logical,constrained=True):
 
 
 def diagnostic_reply_schema(diag):
+    if diag and diag.get("policy")==ESCALATION_POLICY:
+        return "cog-local-intent-selective-review-reply-v1"
     if diag and diag.get("policy")==COMPOSE_POLICY:
         return "cog-local-intent-composition-reply-v1"
     return "cog-local-intent-diagnostic-reply-v1" if diag else "cog-local-benchmark-reply-v1"
@@ -1119,6 +1169,66 @@ def composition_pilot(root,r,stage_sha):
     return report|{"composition_report_sha256":h},2 if blocked else 0
 
 
+def escalation_pilot(root,r,stage_sha):
+    import cog_selective_intent as sel
+    require(MODEL_ID=="qwen3-4b","ESCALATION_MODEL_FIXED")
+    logical=escalation_logical()
+    require(not (root/"results"/ESCALATION_ATTEMPT).exists() and
+            not (root/"inputs"/(ESCALATION_ATTEMPT+".json")).exists(),"ESCALATION_ATTEMPT_EXISTS")
+    module=Path(sel.__file__);module_hash=digest(read(module))
+    view=sel.fixture_view()
+    prepared=sel.prepare(view)
+    require(prepared["neural_questions"]==logical["questions"],"ESCALATION_ROUTE_OR_ORDER_DRIFT")
+    require(prepared["route_counts"]==sel.PRE_REGISTERED_COUNTS,"ESCALATION_ROUTE_COUNT_DRIFT")
+    plan={"schema":"cog-selective-review-plan-v1","policy":ESCALATION_POLICY,
+          "router_sha256":module_hash,"stage_sha256":stage_sha,"identity_sha256":r["identity_sha256"],
+          "model_sha256":MODEL["sha256"],"logical_sha256":digest(encode(logical)),
+          "development_sha256":sel.development_digest(),"route_plan_sha256":prepared["route_plan_sha256"],
+          "route_counts":prepared["route_counts"],"neural_cases":[x["case"] for x in logical["questions"]],
+          "no_independent_input":True,"no_admission":True}
+    plan_sha=save(root/"escalation-plan.json",plan)
+    save(root/"routing-plan.json",prepared)
+    measured={"status":"NOT_EXECUTED","raw_proposals":[],"measured":False};blocked=False
+    try:
+        dest,w,reply,wh,rh,rc=launch(root,r,stage_sha,ESCALATION_ATTEMPT,logical)
+        measured.update({"status":reply["status"],"measured":True,"worker_exit":rc,
+            "worker_report_sha256":wh,"reply_sha256":rh,
+            "raw_completion_sha256":w.get("raw_completion_sha256"),
+            "prompt_sha256":w.get("prompt_sha256"),
+            "template_request_sha256":w.get("template_request_sha256"),
+            "completion_request_sha256":w.get("local_request_sha256"),
+            "resource_pass":w["resources"]["pass"],"server_reaped":w["server_reaped"],
+            "error_code":w.get("error_code"),"host":w["host"],"metrics":reply["runtime_report"],
+            "raw_proposals":reply["proposals"] if reply["status"]=="COMPLETE" and rc==0 else []})
+        if reply["status"]=="COMPLETE" and rc!=0:
+            measured["status"]="FAILED";measured["error_code"]="WORKER_NONZERO"
+        if not w["server_reaped"]:
+            blocked=True
+    except (Hold,OSError,ValueError,TypeError,KeyError,AttributeError,subprocess.SubprocessError,http.client.HTTPException) as exc:
+        measured["status"]="INFRASTRUCTURE_HOLD";measured["error_code"]=str(exc) if isinstance(exc,Hold) else type(exc).__name__
+        blocked=True
+    require(digest(read(module))==module_hash,"SELECTIVE_ROUTER_CHANGED")
+    scores=sel.evaluate(prepared,measured["raw_proposals"],view)
+    sub=scores["lanes"]["selective"]["neural_subset"]
+    raw_valid=scores["neural_raw"]["shape_valid"]==8
+    complete=measured["status"]=="COMPLETE" and measured.get("worker_exit")==0 and \
+        measured.get("resource_pass") is True and measured.get("server_reaped") is True
+    fmt="PASS_RESOURCE_AND_FORMAT" if complete and raw_valid and sub["shape_valid"]==8 else "HOLD_RESOURCE_OR_FORMAT"
+    screen=selection_criteria({"status":fmt},sub)
+    report={"schema":"cog-selective-review-report-v1","policy":ESCALATION_POLICY,
+            "status":"ESCALATION_INCOMPLETE" if blocked else "ESCALATION_MEASURED_REVIEW_REQUIRED",
+            "plan_sha256":plan_sha,"stage_sha256":stage_sha,"identity_sha256":r["identity_sha256"],
+            "router_sha256":module_hash,"logical_sha256":digest(encode(logical)),
+            "development_sha256":sel.development_digest(),"route_plan_sha256":prepared["route_plan_sha256"],
+            "route_counts":prepared["route_counts"],"routing_timing":prepared["routing_timing"],
+            "measurement":measured,"evaluation":scores,"resource_format_status":fmt,"screen":screen,
+            "screen_scope":"EIGHT_NEURAL_REVIEW_CASES_NOT_MODEL_ADMISSION",
+            "planned_neural_batches":1,"model_selected":None,"independent_benchmark_opened":False,
+            "generalization":"HOLD","model_proposal_admitted":False,"external_calls":0,"may_actuate":False}
+    h=save(root/"escalation-report.json",report)
+    return report|{"escalation_report_sha256":h},2 if blocked else 0
+
+
 def check_qualification(root,r,stage_sha,approved):
     raw=read(root/"qualification.json")
     require(type(approved) is str and HEX.fullmatch(approved) and digest(raw)==approved,"QUALIFICATION_APPROVAL_HASH")
@@ -1347,6 +1457,29 @@ class Tests(unittest.TestCase):
         from cog_local_knowledge import LabError
         with self.assertRaises(LabError):import_reply(encode(reply),plan)
 
+    def test_selective_frozen_input(self):
+        from cog_model_assisted_intent import output_schema
+        try:
+            select_model("qwen3-4b")
+            original=escalation_logical();logical,diag=escalation_context(ESCALATION_ATTEMPT,original)
+            self.assertEqual(logical,original)
+            intent=logical["output_schema"]["properties"]["proposals"]["items"]["properties"]["intent"]
+            prior=output_schema()["properties"]["proposals"]["items"]["properties"]["intent"]
+            self.assertEqual(intent["properties"],{k:prior["properties"][k] for k in ("operation","property")})
+            self.assertEqual(logical["instructions"],FACTOR_INSTRUCTIONS)
+            self.assertEqual(diag["raw_intent_fields"],2)
+            self.assertEqual(diagnostic_reply_schema(diag),"cog-local-intent-selective-review-reply-v1")
+            changed=loads(encode(original));changed["questions"][0]["question"]="foreign"
+            with self.assertRaisesRegex(Hold,"ESCALATION_INPUT_DRIFT"):
+                escalation_context(ESCALATION_ATTEMPT,changed)
+            changed=loads(encode(original));changed["instructions"]+=" extra"
+            with self.assertRaisesRegex(Hold,"ESCALATION_INPUT_DRIFT"):
+                escalation_context(ESCALATION_ATTEMPT,changed)
+        finally:
+            select_model("qwen25-1.5b")
+        with self.assertRaisesRegex(Hold,"ESCALATION_MODEL_SCOPE"):
+            escalation_context(ESCALATION_ATTEMPT,escalation_logical())
+
     def test_benchmark_import_shape(self):
         from cog_independent_benchmark import import_reply,plan_for,STRATA
         q=[{"case":f"q{i+1:02}","question":f"Synthetic adapter check {i+1}?","stratum":STRATA[i%6]}
@@ -1366,7 +1499,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="mode",required=True)
     sub.add_parser("self-test")
-    for mode in ("stage","qualify","diagnose","compose-pilot","run-batch","worker"):
+    for mode in ("stage","qualify","diagnose","compose-pilot","escalate-pilot","run-batch","worker"):
         p=sub.add_parser(mode);p.add_argument("--stage",type=Path,required=True)
         p.add_argument("--model-id",choices=tuple(MODELS),default="qwen25-1.5b")
         if mode=="stage":
@@ -1402,6 +1535,8 @@ def main():
                 result,rc=diagnose(root,r,args.approve_stage_sha256)
             elif args.mode=="compose-pilot":
                 result,rc=composition_pilot(root,r,args.approve_stage_sha256)
+            elif args.mode=="escalate-pilot":
+                result,rc=escalation_pilot(root,r,args.approve_stage_sha256)
             else:
                 raise Hold("NO_LOCAL_CANDIDATE_ADMITTED")
         print(json.dumps(result,ensure_ascii=False,indent=2),flush=True)
