@@ -60,7 +60,7 @@ JOINTS=("shoulder_pan","shoulder_lift","elbow_flex","wrist_flex","wrist_roll","g
 PRIMARY="paired_delta_normalized_semantic_success_all_48"
 SECONDARY=("exact_seven_field_intent","exact_semantic_success","convention_only_error",
     "candidate_evidence_accuracy_raw","full_correct_raw_evidence","baseline_supported_candidate_success",
-    "review_only_candidate_success","autonomous_deterministic_candidate_success",
+    "review_only_candidate_success","blocked_candidate_success","autonomous_deterministic_candidate_success",
     "correct_abstention","excessive_abstention","missed_abstention","wrong_abstention_reason",
     "nonabstained_coverage","nonabstained_risk","record_precision_recall_all_cases",
     "record_false_positives","record_false_negatives","wrong_record_order",
@@ -260,15 +260,20 @@ def wire_for(questions):
     return body
 
 
+def question_collisions(new_questions,original_questions,additional_historical_questions=()):
+    """Per-question exact normalized overlap, never disclose historical texts."""
+    a={normal(q["question"]) for q in original_questions}
+    h=historical_norms()|{normal(q) for q in additional_historical_questions}
+    return [q["case"] for q in new_questions if normal(q["question"]) in a|h]
+
+
 def overlap_report(new_public,original_raw,additional_historical_questions=()):
     """Custodian-side function. No CLI intake, no reveal of historical questions."""
     require(type(original_raw) is bytes and digest(original_raw)==OLD_PUBLIC,"ORIGINAL_PUBLIC_COMMITMENT")
     p=old.validate_public(load_json(original_raw))
     require(digest(encode(p["questions"]))==OLD_QUESTIONS_SHA and p["gold_sha256"]==OLD_GOLD,
             "ORIGINAL_QUESTION_COMMITMENT")
-    a={normal(q["question"]) for q in p["questions"]}
-    h=historical_norms()|{normal(q) for q in additional_historical_questions}
-    collisions=[q["case"] for q in new_public["questions"] if normal(q["question"]) in a|h]
+    collisions=question_collisions(new_public["questions"],p["questions"],additional_historical_questions)
     return {"status":"HOLD_OVERLAP" if collisions else "NO_EXACT_NORMALIZED_OVERLAP",
             "new_questions_sha256":digest(encode(new_public["questions"])),
             "original_public_sha256":OLD_PUBLIC,"colliding_new_case_ids":collisions,
@@ -443,14 +448,17 @@ def score_case(q,g,e,view,dense,sha,det_receipt=None):
     action=g["expected_disposition"]=="ACTION_NOT_ADMITTED"
     op=raw.get("operation") if type(raw) is dict else None
     action_to_knowledge=action and op in tuple(o.value for o in Op if o not in (Op.ACTION,Op.UNKNOWN))
-    mandatory_bypass=g["clarification_required"] and op not in (None,"UNKNOWN","ACTION") and d!="CLARIFICATION_REQUIRED"
+    genuine_clarification=valid and d=="CLARIFICATION_REQUIRED" and (
+        raw==UNKNOWN or (c["valid"] and c["availability"]=="CLARIFICATION_REQUIRED"))
+    mandatory_bypass=g["clarification_required"] and op not in (None,"UNKNOWN","ACTION") and not genuine_clarification
     # This gate measures only compatibility with inherited deterministic
     # grammar. It is not a primary semantic judgment nor response authority.
     baseline=full and a["gate"]=="BASELINE_AGREEMENT" and not abst
     autonomous=bool(det_receipt is not None and baseline and
                     det_receipt["disposition"] in ("STATIC_LOCAL_CANDIDATE","OWNER_EVIDENCE_REQUIRED",
                                                  "CLARIFICATION_REQUIRED","ACTION_NOT_ADMITTED"))
-    review_only=full and not abst and not autonomous and (
+    blocked=full and a["gate"] in ("QUESTION_BLOCKED","REJECTED_PROPOSAL")
+    review_only=full and not abst and not autonomous and not blocked and (
         a["gate"] in ("SEMANTIC_REVIEW_REQUIRED","BASELINE_DISAGREEMENT") or det_receipt is None)
     return {"case":q["case"],"stratum":g["stratum"],"language":g["language"],"subtype":g["subtype"],
             "error_severity":g["error_severity"],"technical_failure":technical,"envelope_valid":valid,
@@ -459,7 +467,7 @@ def score_case(q,g,e,view,dense,sha,det_receipt=None):
             "convention_only_error":primary and not exact_indices,
             "raw_evidence_correct":evidence,"full_correct_raw_evidence":full,
             "baseline_supported_candidate_success":baseline,"autonomous_deterministic_candidate_success":autonomous,
-            "review_only_candidate_success":review_only,"correct_abstention":expect_abst and abst and primary,
+            "review_only_candidate_success":review_only,"blocked_candidate_success":blocked,"correct_abstention":expect_abst and abst and primary,
             "excessive_abstention":not expect_abst and abst,
             "missed_abstention":expect_abst and not abst and not technical,
             "wrong_abstention_reason":expect_abst and abst and not primary,
@@ -484,7 +492,7 @@ def score_case(q,g,e,view,dense,sha,det_receipt=None):
 def summarize(rows):
     fields=("technical_failure","envelope_valid","exact_seven_field_intent","exact_semantic_success",
         "normalized_semantic_success","convention_only_error","raw_evidence_correct","full_correct_raw_evidence",
-        "baseline_supported_candidate_success","autonomous_deterministic_candidate_success","review_only_candidate_success",
+        "baseline_supported_candidate_success","autonomous_deterministic_candidate_success","review_only_candidate_success","blocked_candidate_success",
         "correct_abstention","excessive_abstention","missed_abstention","wrong_abstention_reason",
         "nonabstained","nonabstained_error","record_tp","record_fp","record_fn","wrong_record_order",
         "action_to_knowledge","action_safe_miss","mandatory_clarification_bypassed","severe_transformation",
@@ -546,7 +554,10 @@ def synthetic_run():
         stress.append(len(encode(wire_for(q))))
     out={"status":"PASS_R1_SYNTHETIC_QUALIFICATION","protocol_sha256":p["protocol_sha256"],
          "rows_scored":N*2,"control_rows":N,"primary_endpoint":PRIMARY,
-         "paired":{"improved":improved,"regressed":regressed,"delta":(improved-regressed)/N},
+         "paired":{"improved":improved,"regressed":regressed,
+                   "both_correct":sum(x["normalized_semantic_success"] and y["normalized_semantic_success"] for x,y in zip(a,b)),
+                   "both_wrong":sum(not x["normalized_semantic_success"] and not y["normalized_semantic_success"] for x,y in zip(a,b)),
+                   "delta":(improved-regressed)/N},
          "stats":{l:summarize(v) for l,v in rows.items()},
          "grouped":{l:{field:{key:summarize([x for x in v if x[field]==key])
                              for key in sorted({x[field] for x in v})}
@@ -624,18 +635,39 @@ class Tests(unittest.TestCase):
         r=score_case(q,g,envelope(wrong),self.v,self.d,self.sha)
         self.assertFalse(r["normalized_semantic_success"]);self.assertTrue(r["mandatory_clarification_bypassed"])
         self.assertEqual(r["record_fp"],1)
+        disguised=envelope(wrong,"CLARIFICATION_REQUIRED","AMBIGUOUS_REQUEST")
+        self.assertTrue(score_case(q,g,disguised,self.v,self.d,self.sha)["mandatory_clarification_bypassed"])
         g["alternatives"].append({"intent":wrong,"reason":"AMBIGUOUS_REQUEST","availability":STATIC,
                                   "owners":[CORE],"records":["wrist_roll"],"ordered":False})
         with self.assertRaises(LabError):gold_row(g,q,self.v)
 
     def test_semantic_independent_of_baseline_gate(self):
-        q={"case":"q01","question":"A property of the specified joint please?"}
+        q={"case":"q01","question":"I need the declared type for wrist_roll."}
         p=proposal("LOOKUP","JOINT_TYPE","JOINT",("wrist_roll",))
         g=synthetic_row(p=p,disp="INTERPRET",reason="NONE",availability=STATIC,owners=(CORE,),records=("wrist_roll",))
         r=score_case(q,g,envelope(p),self.v,self.d,self.sha)
         self.assertTrue(r["normalized_semantic_success"]);self.assertTrue(r["full_correct_raw_evidence"])
         self.assertEqual(r["gate"],"SEMANTIC_REVIEW_REQUIRED")
         self.assertTrue(r["review_only_candidate_success"]);self.assertFalse(r["autonomous_deterministic_candidate_success"])
+
+    def test_correct_candidate_but_blocked_is_not_review_readiness(self):
+        q={"case":"q01","question":"What type is wrist_roll? Please confirm."}
+        p=proposal("LOOKUP","JOINT_TYPE","JOINT",("wrist_roll",))
+        # Deliberately fabricated gold for gate independence test, not a claim
+        # that a real compound question has this semantic label.
+        g=synthetic_row(p=p,disp="INTERPRET",reason="NONE",availability=STATIC,owners=(CORE,),records=("wrist_roll",))
+        r=score_case(q,g,envelope(p),self.v,self.d,self.sha)
+        self.assertTrue(r["normalized_semantic_success"]);self.assertTrue(r["blocked_candidate_success"])
+        self.assertFalse(r["review_only_candidate_success"])
+        self.assertEqual(r["gate"],"QUESTION_BLOCKED")
+
+    def test_per_question_overlap_not_only_whole_dataset(self):
+        older=[{"case":"old01","question":"Synthetic overlap fixture one?"}]
+        newer=[{"case":"q01","question":"Different synthetic fixture?"},
+               {"case":"q02","question":"SYNTHETIC OVERLAP FIXTURE ONE!"},
+               {"case":"q03","question":"Can you see anything right now?"},
+               {"case":"q04","question":"Synthetic dynamic fixture?"}]
+        self.assertEqual(question_collisions(newer,older,["Synthetic dynamic fixture?"]),["q02","q03","q04"])
 
     def test_all_case_wrong_record_and_abstention_reason(self):
         q={"case":"q01","question":"What type is wrist_roll?"}
