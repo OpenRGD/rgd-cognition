@@ -1,0 +1,76 @@
+name: COG-AI-01B.3C.2A.4 factorized composition
+on:
+  pull_request:
+    paths:
+      - 'scripts/cog_semantic_composer.py'
+      - 'scripts/cog_local_intent_runner.py'
+      - '.github/workflows/cog-ai-01b3c2a4.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --only-binary=:all: -r requirements/cog-ai-01b2.txt
+      - name: Frozen validator, runner and grounded composition tests
+        run: |
+          .venv/bin/python -B scripts/cog_model_assisted_intent.py self-test
+          .venv/bin/python -B scripts/cog_independent_benchmark.py self-test
+          .venv/bin/python -B scripts/cog_local_intent_runner.py self-test
+          .venv/bin/python -B -O scripts/cog_local_intent_runner.py self-test
+          .venv/bin/python -B scripts/cog_semantic_composer.py self-test
+          .venv/bin/python -B -O scripts/cog_semantic_composer.py self-test
+      - name: Stage Qwen3 exact pinned CPU artifacts
+        run: |
+          set -euo pipefail
+          umask 077
+          STAGE="$(mktemp -d /var/tmp/openrgd-intent.XXXXXX)"
+          echo "COMPOSE_STAGE=$STAGE" >> "$GITHUB_ENV"
+          .venv/bin/python -B scripts/cog_local_intent_runner.py stage --stage "$STAGE" --model-id qwen3-4b
+      - name: Direct exact-count and factorized measured pilot
+        run: |
+          set -euo pipefail
+          umask 077
+          SHA="$(sha256sum "$COMPOSE_STAGE/stage-receipt.json" | cut -d ' ' -f 1)"
+          .venv/bin/python -B scripts/cog_local_intent_runner.py compose-pilot --stage "$COMPOSE_STAGE" --model-id qwen3-4b --approve-stage-sha256 "$SHA"
+      - name: Summarize actual pilot (no admission)
+        if: ${{ !cancelled() }}
+        run: |
+          .venv/bin/python - <<'PY'
+          import json,os
+          from pathlib import Path
+          root=os.environ.get("COMPOSE_STAGE")
+          p=Path(root)/"composition-report.json" if root else None
+          if not p or not p.is_file():
+              print(json.dumps({"status":"UNMEASURED_OR_INCOMPLETE","selected_model":None}))
+          else:
+              x=json.loads(p.read_bytes())
+              a={}
+              for k,v in x["arms"].items():
+                  a[k]={**{j:v.get(j) for j in ("status","screen","resource_format_status","reduced","composition_abstentions","metrics","field_diagnostics")},
+                        "semantic":{j:w for j,w in v["semantic"].items() if j!="rows"}}
+              print(json.dumps({"status":x["status"],"arms":a,
+                  "composer_only":{j:w for j,w in x["composer_only"]["semantic"].items() if j!="rows"},
+                  "factorized_vs_direct":x["factorized_vs_direct"],
+                  "factorized_vs_composer_only":x["factorized_vs_composer_only"],
+                  "selected_model":None,"independent_benchmark_opened":False},indent=2))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && env.COMPOSE_STAGE != ''
+        with:
+          name: factorized-composition-development-evidence
+          path: |
+            ${{ env.COMPOSE_STAGE }}/stage-receipt.json
+            ${{ env.COMPOSE_STAGE }}/composition-plan.json
+            ${{ env.COMPOSE_STAGE }}/composition-report.json
+            ${{ env.COMPOSE_STAGE }}/inputs/compose-*.json
+            ${{ env.COMPOSE_STAGE }}/results/compose-*/
+          if-no-files-found: warn
+          retention-days: 7
