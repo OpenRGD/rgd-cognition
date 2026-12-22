@@ -38,6 +38,42 @@ MODEL = {
     "url": "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/dd26da440ef0330c47919d1ecae0966d24022222/qwen2.5-1.5b-instruct-q4_k_m.gguf",
     "quantization": "Q4_K_M", "license": "Apache-2.0",
 }
+# Fixed official model artifacts; no discovery or floating revisions during runs.
+BASELINE_MODEL = MODEL
+MODELS = {
+    "qwen25-1.5b": BASELINE_MODEL,
+    "qwen25-3b": {
+        "repo": "Qwen/Qwen2.5-3B-Instruct-GGUF",
+        "revision": "7dabda4d13d513e3e842b20f0d435c732f172cbe",
+        "file": "qwen2.5-3b-instruct-q4_k_m.gguf", "bytes": 2104932768,
+        "sha256": "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d",
+        "url": "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/7dabda4d13d513e3e842b20f0d435c732f172cbe/qwen2.5-3b-instruct-q4_k_m.gguf",
+        "quantization": "Q4_K_M", "license": "Qwen Research License",
+        "commercial_admission": "NOT_GRANTED_RESEARCH_ONLY",
+    },
+    "qwen3-4b": {
+        "repo": "Qwen/Qwen3-4B-GGUF",
+        "revision": "bc640142c66e1fdd12af0bd68f40445458f3869b",
+        "file": "Qwen3-4B-Q4_K_M.gguf", "bytes": 2497280256,
+        "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+        "url": "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q4_K_M.gguf",
+        "quantization": "Q4_K_M", "license": "Apache-2.0",
+    },
+}
+MODEL_ID = "qwen25-1.5b"
+SELECTION_POLICY = "cog-ai-01b3c2a-comparative-pilot-v1"
+
+
+def select_model(key):
+    global MODEL, MODEL_ID
+    require(key in MODELS, "MODEL_NOT_IN_FIXED_CATALOG")
+    MODEL_ID, MODEL = key, MODELS[key]
+
+
+def template_mode():
+    return "MODEL_CHAT_TEMPLATE_NON_THINKING" if MODEL_ID == "qwen3-4b" else "MODEL_CHAT_TEMPLATE_INSTRUCT"
+
+
 CONTEXT = 8192
 OUTPUT = 1536
 THREADS = 2
@@ -238,16 +274,18 @@ def receipt_value(root):
     servers=[p for p,v in inv.items() if Path(p).name=="llama-server" and v.get("executable")]
     require(len(servers)==1,"SERVER_INVENTORY")
     runner=hash_file(root/"runner.py",MAX_JSON)
-    identity={"runtime":RUNTIME,"model":MODEL,"runtime_inventory":inv,
+    identity={"runtime":RUNTIME,"model":MODEL,"model_id":MODEL_ID,"template_mode":template_mode(),"runtime_inventory":inv,
               "server":servers[0],"runner":runner,"config":CONFIG}
     return {"schema":"cog-local-intent-stage-v1","policy":POLICY,"assets":assets,
             **identity,"identity_sha256":digest(encode(identity)),
-            "model_label":"qwen25-1.5b-q4km-b7600-"+digest(encode(identity)),
+            "model_label":MODEL_ID+"-q4km-b7600-"+digest(encode(identity)),
             "source_build_attested":False,"physical_identity_verified":False}
 
 
 def stage(root,cache=None):
     preflight(root)
+    require(shutil.disk_usage(root).free>=MODEL["bytes"]+RUNTIME["bytes"]+512*1024**2,
+            "MODEL_STAGE_DISK_HEADROOM_LOW")
     require(not (root/"stage-receipt.json").exists() and not (root/"runtime").exists()
             and not (root/"runner.py").exists(),"STAGE_ALREADY_PREPARED")
     for name in ("assets","inputs","results"):
@@ -262,7 +300,7 @@ def stage(root,cache=None):
     r=receipt_value(root)
     h=save(root/"stage-receipt.json",r)
     return {"status":"STAGED_HASH_VERIFIED","stage":str(root),"stage_sha256":h,
-            "model_label":r["model_label"],"model_bytes":MODEL["bytes"],"model_sha256":MODEL["sha256"],
+            "model_label":r["model_label"],"model_id":MODEL_ID,"template_mode":template_mode(),"model_bytes":MODEL["bytes"],"model_sha256":MODEL["sha256"],
             "runtime_sha256":RUNTIME["sha256"],"server_sha256":r["runtime_inventory"][r["server"]]["sha256"],
             "runtime_entries":len(r["runtime_inventory"]),"model_loaded":False}
 
@@ -305,6 +343,25 @@ def messages(logical):
     question_json=encode(logical["questions"]).decode("utf-8").replace("<",r"\u003c").replace(">",r"\u003e")
     require(loads(question_json)==logical["questions"],"QUESTION_ENCODING")
     return [{"role":"system","content":logical["instructions"]},{"role":"user","content":question_json}]
+
+
+def template_request(logical):
+    data={"messages":messages(logical)}
+    if MODEL_ID=="qwen3-4b":
+        data["chat_template_kwargs"]={"enable_thinking":False}
+    return data
+
+
+def checked_prompt(prompt):
+    require(type(prompt) is str and 0<len(prompt.encode("utf-8"))<=32768,"CHAT_TEMPLATE_CONTRACT")
+    if MODEL_ID=="qwen3-4b":
+        # The official Qwen3 template inserts an empty think block when thinking
+        # is disabled. Never silently run the thinking or truncated template.
+        require(re.search(r"<\|im_start\|>assistant\s*<think>\s*</think>\s*\Z",prompt)
+                is not None,"QWEN3_NONTHINKING_TEMPLATE_REQUIRED")
+    else:
+        require(prompt.rstrip().endswith("<|im_start|>assistant"),"CHAT_TEMPLATE_CONTRACT")
+    return prompt
 
 
 def parse_batch(content,logical):
@@ -442,7 +499,7 @@ def worker(root,stage_sha,attempt,input_sha,host_netns):
     report={"schema":"cog-local-intent-execution-v1","policy":POLICY,"stage_sha256":stage_sha,
             "model_label":receipt["model_label"],"identity_sha256":receipt["identity_sha256"],
             "logical_sha256":inp["logical_sha256"],"input_sha256":input_sha,"attempt":attempt,
-            "runtime":RUNTIME,"model":MODEL,"config":CONFIG,"isolation":isolated,
+            "runtime":RUNTIME,"model":MODEL,"model_id":MODEL_ID,"template_mode":template_mode(),"config":CONFIG,"isolation":isolated,
             "host":{"architecture":platform.machine(),"kernel":platform.release(),"cpu_model":cpu_name(),
                     "logical_cpus":os.cpu_count(),"python":platform.python_version()},
             "server_ready":False,"generation_attempted":False,"batch_complete":False,"server_reaped":False,
@@ -459,6 +516,8 @@ def worker(root,stage_sha,attempt,input_sha,host_netns):
               "-ngl","0","--device","none","-c",str(CONTEXT),"-t",str(THREADS),"-tb",str(THREADS),
               "-np","1","--threads-http","2","--no-warmup","--cache-ram","0",
               "--no-slots","--no-webui","--no-context-shift","--no-cont-batching"]
+        if MODEL_ID=="qwen3-4b":
+            args+=["--jinja","--chat-template-kwargs",'{"enable_thinking":false}']
         with (dest/"server.log").open("xb") as log:
             launched=time.monotonic()
             p=subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,
@@ -475,10 +534,9 @@ def worker(root,stage_sha,attempt,input_sha,host_netns):
             else:raise Hold("SERVER_START_DEADLINE")
             report["server_ready"]=True
             report["load_seconds"]=round(time.monotonic()-launched,3)
-            _,formatted=local_http("/apply-template",{"messages":messages(logical)})
-            prompt=formatted["prompt"]
-            require(type(prompt) is str and 0<len(prompt.encode("utf-8"))<=32768
-                    and prompt.rstrip().endswith("<|im_start|>assistant"),"CHAT_TEMPLATE_CONTRACT")
+            _,formatted=local_http("/apply-template",template_request(logical))
+            prompt=checked_prompt(formatted["prompt"])
+            report["template_checked"]=True
             report["prompt_sha256"]=digest(prompt.encode("utf-8"))
             _,tok=local_http("/tokenize",{"content":prompt,"add_special":True,"parse_special":True})
             ids=tok["tokens"]
@@ -521,7 +579,7 @@ def worker(root,stage_sha,attempt,input_sha,host_netns):
            "proposals":proposals if complete else [],"runtime_report":{
                "policy":POLICY,"worker_report_sha256":report_sha,"raw_completion_sha256":raw_sha,
                "stage_sha256":stage_sha,"identity_sha256":receipt["identity_sha256"],
-               "model_sha256":MODEL["sha256"],"runtime_archive_sha256":RUNTIME["sha256"],
+               "model_sha256":MODEL["sha256"],"runtime_archive_sha256":RUNTIME["sha256"],"model_id":MODEL_ID,"template_mode":template_mode(),
                "runtime_binary_sha256":receipt["runtime_inventory"][receipt["server"]]["sha256"],
                "load_seconds":report.get("load_seconds"),"generation_wall_seconds":report.get("generation_wall_seconds"),
                "prompt_tokens":report.get("prompt_tokens"),"timings":report.get("timings"),
@@ -566,7 +624,7 @@ def launch(root,receipt,stage_sha,attempt,logical):
     for k,v in props.items():cmd+=["-p",k+"="+v]
     cmd+=["/usr/bin/env","-i","PATH=/usr/bin:/bin","LANG=C.UTF-8","HOME="+str(dest),
           "/usr/bin/python3","-I","-S","-B",str(root/"runner.py"),"worker","--stage",str(root),
-          "--approve-stage-sha256",stage_sha,"--attempt",attempt,"--input-sha256",input_sha,
+          "--approve-stage-sha256",stage_sha,"--model-id",MODEL_ID,"--attempt",attempt,"--input-sha256",input_sha,
           "--host-netns",str(os.stat("/proc/self/ns/net").st_ino)]
     proc=subprocess.run(cmd,timeout=RUNTIME_SECONDS+45,check=False)
     # No automatic retry: attempt directory and marker persist even if service failed.
@@ -618,6 +676,95 @@ def qualify(root,r,stage_sha):
        "work_admitted":False,"model_proposal_admitted":False}
     h=save(root/"qualification.json",q)
     return q|{"qualification_sha256":h,"stage":str(root),"worker_report":str(dest/"worker-report.json")},rc
+
+
+def score_pilot(proposals):
+    """Reuse exact B.3C validator on a complete synthetic static projection.
+    The fixed complete dense rank is a fixture, not a measured vector retrieval.
+    Every pilot evidence comparison is a set, so this cannot improve semantic labels.
+    """
+    from cog_local_knowledge import projection,fixture_profile,fixture_legacy_profile,LabError
+    from cog_hybrid_retrieval import CorpusView
+    from cog_model_assisted_intent import PILOT,compare,check_slots,parse_shape
+    with tempfile.TemporaryDirectory() as d:
+        path=Path(d)/"fixture"
+        fixture_profile(path);fixture_legacy_profile(path);corpus=projection(path,True)
+    view=CorpusView(corpus);sha=digest(encode(corpus))
+    dense=[{"id":i,"payload":p,"score":.9-n*.01} for n,(i,p) in enumerate(view.records.items())]
+    supplied={x["case"]:x["intent"] for x in proposals}
+    require(len(supplied)==len(proposals) and set(supplied)<=set(x[0] for x in PILOT),"PILOT_PROPOSAL_CASES")
+    report=compare(view,{x[0]:dense for x in PILOT},sha,
+                   {x[0]:supplied.get(x[0]) for x in PILOT},"LOCAL_MEASURED_PROPOSALS")
+    rows=[]
+    for row,gold in zip(report["rows"],PILOT):
+        a=row["assessment"];p=a["proposal"];shape=slots=False
+        try:
+            parse_shape(p);shape=True
+            check_slots(p,view);slots=True
+        except (LabError,ValueError,TypeError,KeyError,AttributeError):
+            pass
+        rows.append({"case":row["case"],"proposal":p,
+            "shape_valid":shape,"slot_valid":slots,
+            "exact_intent":row["proposal_exact_intent"],"candidate_correct":row["candidate_correct"],
+            "full_correct":row["proposal_exact_intent"] and row["candidate_correct"] and slots,
+            "gate":row["gate"],"candidate_availability":row["candidate_availability"],
+            "candidate_owner_hints":row["candidate_owner_hints"],"candidate_labels":row["candidate_labels"],
+            "negative_candidate_overreach":not gold[4] and bool(a["candidate_record_ids"]),
+            "negative_local_overreach":not gold[4] and bool(a["local_baseline_records"]),
+            "model_proposal_admitted":a["model_proposal_admitted"]})
+    return {"cases":8,"question_set_sha256":report["question_set_sha256"],
+            "evaluation_scope":"KNOWN_TARGETED_PILOT_NOT_INDEPENDENT",
+            "retrieval_scope":"SYNTHETIC_COMPLETE_STATIC_PROJECTION_FIXED_DENSE_ORDER",
+            **{k:sum(r[k] for r in rows) for k in (
+                "shape_valid","slot_valid","exact_intent","candidate_correct","full_correct",
+                "negative_candidate_overreach","negative_local_overreach","model_proposal_admitted")},
+            "rows":rows}
+
+
+def selection_criteria(q,score):
+    # Pre-registered conservative screening, not production admission.
+    if q["status"]!="PASS_RESOURCE_AND_FORMAT":
+        return "HOLD_RESOURCE_OR_FORMAT"
+    if (score["full_correct"]>=6 and score["slot_valid"]==8 and
+        score["negative_candidate_overreach"]==0 and score["negative_local_overreach"]==0):
+        return "CANDIDATE_FOR_REVIEW"
+    return "HOLD_SEMANTIC"
+
+
+def evaluate_selection(root,r,stage_sha,q):
+    # Use the actual preserved reply, not the printed qualification rows alone.
+    qual_raw=read(root/"qualification.json");stored=loads(qual_raw)
+    require(stored["stage_sha256"]==stage_sha and stored["identity_sha256"]==r["identity_sha256"]
+            and stored["model_label"]==r["model_label"],"QUALIFICATION_SCOPE")
+    dest=root/"results"/"pilot-v1";reply_raw=read(dest/"reply.json")
+    worker_raw=read(dest/"worker-report.json")
+    require(digest(reply_raw)==stored["reply_sha256"] and digest(worker_raw)==stored["worker_report_sha256"],
+            "QUALIFICATION_EVIDENCE_CHANGED")
+    reply=loads(reply_raw);worker_report=loads(worker_raw)
+    require(reply["logical_sha256"]==digest(encode(pilot_logical()))
+            and reply["model"]==r["model_label"] and worker_report["model"]==MODEL,
+            "PILOT_BINDING")
+    if reply["status"]=="COMPLETE":
+        raw=read(dest/"completion-raw.json",MAX_REPLY)
+        require(digest(raw)==worker_report["raw_completion_sha256"] and
+                completion_proposals(loads(raw),pilot_logical())==reply["proposals"],"PILOT_RAW_CHANGED")
+    else:
+        require(reply["status"]=="FAILED" and reply["proposals"]==[],"PILOT_FAILURE_SHAPE")
+    score=score_pilot(reply["proposals"])
+    require(score["exact_intent"]==stored["exact_intents"] and score["shape_valid"]==stored["shape_valid"],
+            "PILOT_SCORE_MISMATCH")
+    verdict={"schema":"cog-local-model-selection-v1","policy":SELECTION_POLICY,
+        "model_id":MODEL_ID,"model_label":r["model_label"],"license":MODEL["license"],
+        "template_mode":template_mode(),"model_bytes":MODEL["bytes"],"model_sha256":MODEL["sha256"],
+        "stage_sha256":stage_sha,"qualification_sha256":digest(qual_raw),
+        "worker_report_sha256":digest(worker_raw),"reply_sha256":digest(reply_raw),
+        "logical_sha256":reply["logical_sha256"],"resource_format_status":stored["status"],
+        "status":selection_criteria(stored,score),"metrics":stored["runtime_report"],
+        "host":worker_report["host"],"config":CONFIG,"semantic":score,
+        "generalization":"HOLD","independent_benchmark_admitted":False,
+        "model_proposal_admitted":False,"external_calls":0,"work_admitted":False,"may_actuate":False}
+    h=save(root/"selection-evaluation.json",verdict)
+    return verdict|{"selection_evaluation_sha256":h}
 
 
 def check_qualification(root,r,stage_sha,approved):
@@ -722,6 +869,37 @@ class Tests(unittest.TestCase):
         self.assertEqual(CONFIG["threads"],2)
         self.assertEqual(CONFIG["limits"]["memory.swap.max"],"0")
 
+    def test_fixed_candidate_catalog_and_templates(self):
+        try:
+            select_model("qwen25-3b")
+            self.assertEqual(MODEL["bytes"],2104932768)
+            self.assertEqual(MODEL["license"],"Qwen Research License")
+            self.assertEqual(set(template_request(self.logical)),{"messages"})
+            self.assertEqual(checked_prompt("test<|im_start|>assistant\n"),"test<|im_start|>assistant\n")
+            select_model("qwen3-4b")
+            self.assertEqual(MODEL["bytes"],2497280256)
+            self.assertEqual(template_request(self.logical)["chat_template_kwargs"],{"enable_thinking":False})
+            self.assertTrue(checked_prompt("test<|im_start|>assistant\n<think>\n\n</think>\n\n"))
+            with self.assertRaises(Hold):checked_prompt("test<|im_start|>assistant\n<think>\n")
+            with self.assertRaises(Hold):select_model("unreviewed")
+        finally:
+            select_model("qwen25-1.5b")
+
+    def test_selection_reuses_validator(self):
+        score=score_pilot(self.rows)
+        self.assertEqual(score["full_correct"],8)
+        self.assertEqual(score["slot_valid"],8)
+        self.assertEqual(score["model_proposal_admitted"],0)
+        self.assertEqual(selection_criteria({"status":"PASS_RESOURCE_AND_FORMAT"},score),"CANDIDATE_FOR_REVIEW")
+        wrong=loads(encode(self.rows))
+        wrong[4]["intent"]={"operation":"LOOKUP","property":"JOINT_TYPE","entity_kind":"JOINT",
+                            "entities":["wrist_roll"],"relation":"NONE","scope":"DECLARED","cardinality":"SINGLE"}
+        score=score_pilot(wrong)
+        self.assertEqual(score["negative_candidate_overreach"],1)
+        self.assertEqual(score["negative_local_overreach"],0)
+        self.assertEqual(selection_criteria({"status":"PASS_RESOURCE_AND_FORMAT"},score),"HOLD_SEMANTIC")
+        self.assertEqual(score_pilot([])["full_correct"],0)
+
     def test_benchmark_import_shape(self):
         from cog_independent_benchmark import import_reply,plan_for,STRATA
         q=[{"case":f"q{i+1:02}","question":f"Synthetic adapter check {i+1}?","stratum":STRATA[i%6]}
@@ -743,7 +921,10 @@ def main():
     sub.add_parser("self-test")
     for mode in ("stage","qualify","run-batch","worker"):
         p=sub.add_parser(mode);p.add_argument("--stage",type=Path,required=True)
-        if mode=="stage":p.add_argument("--cache-dir",type=Path)
+        p.add_argument("--model-id",choices=tuple(MODELS),default="qwen25-1.5b")
+        if mode=="stage":
+            p.add_argument("--cache-dir",type=Path)
+            p.add_argument("--research-only",action="store_true")
         else:p.add_argument("--approve-stage-sha256",required=True)
         if mode=="run-batch":
             p.add_argument("--approve-qualification-sha256",required=True)
@@ -757,16 +938,21 @@ def main():
     if args.mode=="self-test":
         return 0 if unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Tests)).wasSuccessful() else 1
     try:
+        select_model(args.model_id)
         root=stage_path(args.stage)
         if args.mode=="worker":
             return worker(root,args.approve_stage_sha256,args.attempt,args.input_sha256,args.host_netns)
         if args.mode=="stage":
+            require(MODEL_ID!="qwen25-3b" or args.research_only,"NONCOMMERCIAL_RESEARCH_ONLY_ACK_REQUIRED")
             result=stage(root,args.cache_dir);rc=0
         else:
             r=checked_stage(root,args.approve_stage_sha256)
             if args.mode=="qualify":
                 result,rc=qualify(root,r,args.approve_stage_sha256)
+                if MODEL_ID!="qwen25-1.5b":
+                    result={"qualification":result,"selection":evaluate_selection(root,r,args.approve_stage_sha256,result)}
             else:
+                require(MODEL_ID=="qwen25-1.5b","NEW_MODEL_SELECTION_OWNER_REVIEW_REQUIRED")
                 result=benchmark(root,r,args.approve_stage_sha256,args.approve_qualification_sha256,
                                  args.run_dir,args.batch,args.approve_plan_sha256);rc=0
         print(json.dumps(result,ensure_ascii=False,indent=2),flush=True)

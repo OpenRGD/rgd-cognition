@@ -1,0 +1,90 @@
+name: COG-AI-01B.3C.2A local model selection
+on:
+  pull_request:
+    paths:
+      - 'scripts/cog_local_intent_runner.py'
+      - '.github/workflows/cog-ai-01b3c2a.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --only-binary=:all: -r requirements/cog-ai-01b2.txt
+      - name: Preserve exact inherited contract and runner tests
+        run: |
+          .venv/bin/python -B scripts/cog_model_assisted_intent.py self-test
+          .venv/bin/python -B scripts/cog_independent_benchmark.py self-test
+          .venv/bin/python -B scripts/cog_local_intent_runner.py self-test
+          .venv/bin/python -B -O scripts/cog_local_intent_runner.py self-test
+      - name: Stage and evaluate Qwen2.5 3B (noncommercial research)
+        run: |
+          set -euo pipefail
+          umask 077
+          STAGE="$(mktemp -d /var/tmp/openrgd-intent.XXXXXX)"
+          echo "STAGE25=$STAGE" >> "$GITHUB_ENV"
+          .venv/bin/python -B scripts/cog_local_intent_runner.py stage --stage "$STAGE" --model-id qwen25-3b --research-only
+          SHA="$(sha256sum "$STAGE/stage-receipt.json" | cut -d ' ' -f 1)"
+          .venv/bin/python -B scripts/cog_local_intent_runner.py qualify --stage "$STAGE" --model-id qwen25-3b --approve-stage-sha256 "$SHA"
+      - name: Stage and evaluate Qwen3 4B (non-thinking)
+        if: ${{ !cancelled() && (success() || failure()) }}
+        run: |
+          set -euo pipefail
+          umask 077
+          STAGE="$(mktemp -d /var/tmp/openrgd-intent.XXXXXX)"
+          echo "STAGE3=$STAGE" >> "$GITHUB_ENV"
+          ARGS=()
+          if [ -n "${STAGE25:-}" ] && [ -f "$STAGE25/assets/llama-b7600-bin-ubuntu-x64.tar.gz" ]; then
+              ARGS+=(--cache-dir "$STAGE25/assets")
+          fi
+          .venv/bin/python -B scripts/cog_local_intent_runner.py stage --stage "$STAGE" --model-id qwen3-4b "${ARGS[@]}"
+          SHA="$(sha256sum "$STAGE/stage-receipt.json" | cut -d ' ' -f 1)"
+          .venv/bin/python -B scripts/cog_local_intent_runner.py qualify --stage "$STAGE" --model-id qwen3-4b --approve-stage-sha256 "$SHA"
+      - name: Summarize measured candidates (no automatic selection)
+        if: ${{ !cancelled() }}
+        run: |
+          .venv/bin/python - <<'PY'
+          import json, os
+          from pathlib import Path
+          rows=[]
+          for key, name in (("STAGE25","qwen25-3b"),("STAGE3","qwen3-4b")):
+              root=os.environ.get(key)
+              path=Path(root)/"selection-evaluation.json" if root else None
+              if not path or not path.is_file():
+                  rows.append({"model_id":name,"status":"UNMEASURED_OR_INCOMPLETE"})
+                  continue
+              x=json.loads(path.read_bytes())
+              rows.append({k:x[k] for k in ("model_id","status","license","resource_format_status","model_bytes","logical_sha256","host","template_mode","metrics")}|{"semantic":{k:v for k,v in x["semantic"].items() if k!="rows"}})
+          print(json.dumps({"status":"COMPARISON_REVIEW_REQUIRED","candidates":rows,"selected_model":None,"independent_benchmark_opened":False},indent=2))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && env.STAGE25 != ''
+        with:
+          name: qwen25-3b-pilot-evidence
+          path: |
+            ${{ env.STAGE25 }}/stage-receipt.json
+            ${{ env.STAGE25 }}/qualification.json
+            ${{ env.STAGE25 }}/selection-evaluation.json
+            ${{ env.STAGE25 }}/inputs/pilot-v1.json
+            ${{ env.STAGE25 }}/results/pilot-v1/
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && env.STAGE3 != ''
+        with:
+          name: qwen3-4b-pilot-evidence
+          path: |
+            ${{ env.STAGE3 }}/stage-receipt.json
+            ${{ env.STAGE3 }}/qualification.json
+            ${{ env.STAGE3 }}/selection-evaluation.json
+            ${{ env.STAGE3 }}/inputs/pilot-v1.json
+            ${{ env.STAGE3 }}/results/pilot-v1/
+          if-no-files-found: warn
+          retention-days: 7
