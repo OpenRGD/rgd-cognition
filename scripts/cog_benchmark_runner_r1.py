@@ -344,7 +344,11 @@ def baseline_files(root,state,p,view=None):
             if view is not None:
                 view.dense_ids(row["dense"])
                 e,receipt=r1.deterministic_envelope(q["question"],view,row["dense"],state["source_binding"]["corpus_sha256"])
-                require(e==row["envelope"] and receipt==row["routing_receipt"],"DETERMINISTIC_REPLAY_MISMATCH")
+                # Python tuples in the inherited receipt become JSON arrays.
+                # Compare the exact canonical wire representation, not container
+                # types; all field values and commitments remain checked.
+                require(encode(e)==encode(row["envelope"]) and
+                        encode(receipt)==encode(row["routing_receipt"]),"DETERMINISTIC_REPLAY_MISMATCH")
             out.append(row)
     require(obj(name(root,"baseline-complete"))=={"schema":"cog-r1-baseline-complete-v1",
         "start_sha256":digest(start_raw),"files":files,"source_binding":state["source_binding"],"cases":N},
