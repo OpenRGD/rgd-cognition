@@ -432,7 +432,7 @@ def post(plan,key):
     previous=signal.signal(signal.SIGALRM,expired);conn=None
     signal.setitimer(signal.ITIMER_REAL,WALL_SECONDS)
     try:
-        conn=http.client.HTTPSConnection("api.openai.com",443,timeout=30,context=ssl.create_default_context())
+        conn=http.client.HTTPSConnection("api.openai.com",443,timeout=WALL_SECONDS,context=ssl.create_default_context())
         conn.request("POST","/v1/responses",body=wire,headers={"Content-Type":"application/json","Authorization":"Bearer "+key})
         response=conn.getresponse();raw=response.read(MAX_REPLY+1)
         require(len(raw)<=MAX_REPLY,"RESPONSE_LIMIT")
