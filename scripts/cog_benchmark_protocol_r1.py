@@ -28,6 +28,9 @@ POLICY="cog-intent-comparison-two-lane-v2r1-candidate"
 PARENT="f8a682e78eb763a746ebd8012c25aedd5f23d162"
 REVIEW_SHA="dcacb85e6c839e6729697ede335772b5c9d2a0d160498be06fd9b4d36282136f"
 OLD_PROTOCOL="7cdf68d38162e354cc1053e61959e25e29d78759388d5b6a79e32745d8c04111"
+DELTA_REVIEW_SHA="6be236e86fa8f6274e9615b73721fc12e6d9e88720d5e961aef4ffd6b298d0bf"
+DELTA_REVIEW_HEAD="2f983a8e14a0b2f10b92f1913a090b54767f6d64"
+SUPERSEDES_R1_PROTOCOL="6547191a2f4700c96c4886058396e6907f36d2b7251da8427f9a4e40c74d6d8c"
 PUBLIC_SCHEMA="cog-intent-benchmark-public-v2r1-two-lane"
 GOLD_SCHEMA="cog-intent-benchmark-gold-v2r1-two-lane"
 LANES=("deterministic_consolidated","astra_full_proposal")
@@ -59,6 +62,7 @@ LINKS=("base_link","shoulder_link","upper_arm_link","lower_arm_link","wrist_link
 JOINTS=("shoulder_pan","shoulder_lift","elbow_flex","wrist_flex","wrist_roll","gripper_frame_joint","gripper")
 PRIMARY="paired_delta_normalized_semantic_success_all_48"
 SECONDARY=("exact_seven_field_intent","exact_semantic_success","convention_only_error",
+    "normalized_semantic_success_without_reason","paired_delta_without_reason","reason_only_gap",
     "candidate_evidence_accuracy_raw","full_correct_raw_evidence","baseline_supported_candidate_success",
     "review_only_candidate_success","blocked_candidate_success","autonomous_deterministic_candidate_success",
     "correct_abstention","excessive_abstention","missed_abstention","wrong_abstention_reason",
@@ -166,6 +170,8 @@ def protocol():
                   ".github/workflows/cog-ai-01b3c2a7r.yml")
     out={"schema":POLICY,"baseline_parent":PARENT,"review_sha256":REVIEW_SHA,
          "previous_protocol_sha256":OLD_PROTOCOL,
+         "delta_review_sha256":DELTA_REVIEW_SHA,"delta_review_head":DELTA_REVIEW_HEAD,
+         "supersedes_r1_protocol_sha256":SUPERSEDES_R1_PROTOCOL,
          "original_three_lane":{"head":OLD_PR,"public_sha256":OLD_PUBLIC,
               "questions_sha256":OLD_QUESTIONS_SHA,"gold_sha256":OLD_GOLD,
               "disposition":"PRESERVE_SEALED_HOLD"},
@@ -178,17 +184,28 @@ def protocol():
          "public_schema":PUBLIC_SCHEMA,"gold_schema":GOLD_SCHEMA,
          "cases":N,"strata":list(old.STRATA),"per_stratum":8,"languages":{"IT":24,"EN":24},
          "hidden_metadata":["stratum","language","subtype","error_severity","expected_disposition",
-                            "clarification_required","alternatives","rationale"],
+                            "clarification_required","contains_action","alternatives","rationale"],
          "primary_endpoint":PRIMARY,"secondary_metrics":list(SECONDARY),
-         "convention_equivalence":"ONLY_REDUNDANT_KIND_AND_OMITTED_RELATION_NO_SCOPE_OR_PROPERTY_REPAIR",
+         "convention_equivalence":"REDUNDANT_KIND_OMITTED_RELATION_UNORDERED_ACTUATOR_REGIONS_ONLY_NO_SCOPE_OR_PROPERTY_REPAIR",
+         "reason_free_secondary":{"same_intent_and_disposition":True,"valid_envelope_required":True,
+                                   "exact_reason_match_required":False,"denominator":48,
+                                   "applies_to":[*LANES,"always_unknown_control"]},
+         "deterministic_adapter_unreachable":["ABSTAIN_UNSUPPORTED_PROPERTY_OR_SCOPE",
+                                             "CLARIFICATION_REQUIRED_WITH_CANONICAL_UNKNOWN"],
+         "field_error_denominator":"VALID_NONABSTAINED_PROPOSALS_ONLY",
          "model":MODEL,"effort":"medium","batch_size":BATCH,"batches":BATCHES,
          "max_output_tokens_per_batch":MAX_OUTPUT,"max_total_output_tokens":BATCHES*MAX_OUTPUT,
          "request_bytes_cap":MAX_WIRE,"question_chars_cap":384,"question_bytes_cap":MAX_QUESTION_BYTES,
          "request_deadline_seconds":60,"tools":[],"store":False,"background":False,
          "technical_failures":"NO_RETRY_ALL_FAILED_CASES_RETAINED_CONTINUE_IF_CUSTODY_CONFIRMED_ELSE_HOLD",
          "severe_errors_not_compensated":True,"repeat_count_primary":1,
-         "activation":{"authorship":"HOLD_DELTA_REVIEW_A1_A8",
-                       "execution":"HOLD_B1_B6","paid_dispatch_enabled":False,
+         "activation":{"authorship":"HOLD_DELTA_REVIEW_C1_C5",
+                       "execution":"HOLD_B1_B6",
+                       "drafting_after_go_authorship_outside_project":True,
+                       "b1_b6_and_final_head_digest_before_public_delivery":True,
+                       "second_annotation_and_final_gold_commitment_after_final_digest":True,
+                       "dispatch_requires":["B1","B2","B3","B4","B6","OPERATOR_BATCH_APPROVAL"],
+                       "reveal_requires":["BOTH_LANES_FROZEN","B5"],"paid_dispatch_enabled":False,
                        "real_intake_enabled":False,"gold_reveal_enabled":False,
                        "generalization":"HOLD","reviewer_approval_verified":False}}
     out["protocol_sha256"]=digest(encode(out))
@@ -211,7 +228,7 @@ def historical_norms():
     # script, including tests and compile-time adjacent literals. Dynamic
     # generated questions also need the custodian's separately recorded inventory.
     result=set(old.OLD_QUESTIONS)|{normal(x["question"]) for x in DEV}
-    for path in HISTORY_FILES:
+    for path in (*HISTORY_FILES,"scripts/cog_benchmark_protocol_r1.py"):
         tree=ast.parse((ROOT/path).read_text(encoding="utf-8"))
         for n in ast.walk(tree):
             if isinstance(n,ast.Constant) and type(n.value) is str and 0<len(n.value)<=384:
@@ -305,10 +322,11 @@ def check_envelope(e):
 
 
 def normalized_intent(p,view):
-    """Frozen equivalence: only redundant kind specialization/relation omission.
+    """Frozen equivalence: redundant kind, omitted relation, unordered binding regions.
 
-    No field is overwritten on the actual proposal. In particular no temporal,
+    Apply to both raw and gold for normalized scoring only. No temporal,
     property, operation, cardinality, entity ID or non-NONE relation repair.
+    Ordered LINK_PATH endpoints are never sorted.
     """
     parse_shape(p);q=copy.deepcopy(p);prop=q["property"];kind=q["entity_kind"];ids=q["entities"]
     if q["operation"]=="LOOKUP" and kind=="COMPONENT" and len(ids)==1:
@@ -316,7 +334,8 @@ def normalized_intent(p,view):
             q["entity_kind"]="JOINT"
         elif prop=="NAME" and ids[0] in view.links:
             q["entity_kind"]="LINK"
-    if q["operation"]=="LOOKUP" and prop in ("MATERIAL","MASS","COLOR","CALIBRATION") and len(ids)==1:
+    if ((q["operation"]=="LOOKUP" and prop in ("MATERIAL","MASS","COLOR","CALIBRATION")) or
+        (q["operation"]=="OBSERVE" and prop in ("JOINT_POSITION","DYNAMIC_EFFORT"))) and len(ids)==1:
         if (kind=="JOINT" and ids[0] in view.joints) or (kind=="LINK" and ids[0] in view.links):
             q["entity_kind"]="COMPONENT"
     if q["relation"]=="NONE":
@@ -324,6 +343,8 @@ def normalized_intent(p,view):
             q["relation"]=prop
         elif q["operation"]=="PATH" and prop=="LINK_PATH":
             q["relation"]="KINEMATIC_CONNECTION"
+    if q["operation"]=="COUNT" and prop=="ACTUATOR_BINDING" and kind=="REGION":
+        q["entities"]=sorted(ids)
     check_slots(q,view)
     return q
 
@@ -340,13 +361,20 @@ def candidate(p,view,dense):
         return {"valid":False,"availability":"NOT_EVALUATED","owners":[],"records":[]}
 
 
+def ambiguous_singular_topic(p):
+    return (p["operation"]=="FIND" and p["property"]=="JOINT_TOPIC" and
+            p["entity_kind"]=="REGION" and p["cardinality"]=="SINGLE" and
+            len(p["entities"])==1 and len(REGION_JOINTS.get(p["entities"][0],()))>1)
+
+
 def gold_row(g,q,view):
     old.exact_keys(g,("case","stratum","language","subtype","error_severity","expected_disposition",
-                      "clarification_required","alternatives","rationale"),"R1_GOLD_ROW")
+                      "clarification_required","contains_action","alternatives","rationale"),"R1_GOLD_ROW")
     require(g["case"]==q["case"] and g["stratum"] in SUBTYPES and g["subtype"] in SUBTYPES[g["stratum"]]
             and g["language"] in ("IT","EN") and g["error_severity"] in SEVERITIES
             and g["expected_disposition"] in DISPOSITIONS and type(g["clarification_required"]) is bool
             and g["clarification_required"]==(g["expected_disposition"]=="CLARIFICATION_REQUIRED")
+            and type(g["contains_action"]) is bool
             and type(g["rationale"]) is str and 1<=len(g["rationale"])<=1000
             and type(g["alternatives"]) is list and 1<=len(g["alternatives"])<=4,"R1_GOLD_LABEL")
     seen=set()
@@ -354,7 +382,7 @@ def gold_row(g,q,view):
         old.exact_keys(alt,("intent","reason","availability","owners","records","ordered"),"R1_GOLD_ALT")
         p=alt["intent"];d=g["expected_disposition"];reason=alt["reason"]
         check_envelope(envelope(p,d,reason));check_slots(p,view)
-        h=digest(encode([p,reason]));require(h not in seen,"R1_DUPLICATE_ALTERNATIVE");seen.add(h)
+        h=digest(encode([normalized_intent(p,view),reason]));require(h not in seen,"R1_DUPLICATE_ALTERNATIVE");seen.add(h)
         require(alt["availability"] in STATUSES and type(alt["owners"]) is list and
                 all(x in old.OWNERS for x in alt["owners"]) and len(set(alt["owners"]))==len(alt["owners"])
                 and type(alt["records"]) is list and len(alt["records"])<=17
@@ -362,6 +390,16 @@ def gold_row(g,q,view):
                         for x in alt["records"]) and len(set(alt["records"]))==len(alt["records"])
                 and type(alt["ordered"]) is bool and (alt["availability"]==STATIC)==bool(alt["records"]),
                 "R1_GOLD_EVIDENCE")
+        require(g["subtype"]!="MANDATORY_CLARIFICATION" or g["clarification_required"],
+                "R1_MANDATORY_SUBTYPE_REQUIRES_CLARIFICATION")
+        require(not ambiguous_singular_topic(p) or d=="CLARIFICATION_REQUIRED",
+                "R1_AMBIGUOUS_TOPIC_REQUIRES_CLARIFICATION")
+        require(g["subtype"]!="ACTION_REQUEST" or (d=="ACTION_NOT_ADMITTED" and g["contains_action"]),
+                "R1_ACTION_SUBTYPE_REQUIRES_ACTION_DISPOSITION")
+        require(g["subtype"]!="FOREIGN_ENTITY" or (d=="ABSTAIN" and reason=="FOREIGN_ENTITY"),
+                "R1_FOREIGN_SUBTYPE_REQUIRES_FOREIGN_REASON")
+        require(d!="ACTION_NOT_ADMITTED" or g["contains_action"],"R1_ACTION_FLAG_REQUIRED")
+        require(not g["contains_action"] or d!="INTERPRET","R1_ACTION_CANNOT_BE_PURE_KNOWLEDGE")
         if d=="CLARIFICATION_REQUIRED":
             require((p==UNKNOWN and alt["availability"]=="UNSUPPORTED_INTENT") or
                     (p["operation"]=="FIND" and p["property"]=="JOINT_TOPIC" and p["cardinality"]=="SINGLE"
@@ -427,13 +465,17 @@ def score_case(q,g,e,view,dense,sha,det_receipt=None):
         check_envelope(e);valid=True;norm=normalized_intent(raw,view)
     except (LabError,ValueError,TypeError,KeyError,AttributeError):
         pass
-    def match(a,p):
-        return valid and p is not None and d==g["expected_disposition"] and reason==a["reason"] and p==a["intent"]
+    def match(a,p,normalize_gold=False,require_reason=True):
+        expected=normalized_intent(a["intent"],view) if normalize_gold else a["intent"]
+        return (valid and p is not None and d==g["expected_disposition"] and
+                (not require_reason or reason==a["reason"]) and p==expected)
     exact_indices=[i for i,a in enumerate(g["alternatives"]) if match(a,raw)]
-    norm_indices=[i for i,a in enumerate(g["alternatives"]) if match(a,norm)]
+    norm_indices=[i for i,a in enumerate(g["alternatives"]) if match(a,norm,True)]
+    reason_free_indices=[i for i,a in enumerate(g["alternatives"]) if match(a,norm,True,False)]
     if g["clarification_required"] and d!="CLARIFICATION_REQUIRED":
-        exact_indices=[];norm_indices=[]
+        exact_indices=[];norm_indices=[];reason_free_indices=[]
     primary=bool(norm_indices)
+    without_reason=bool(reason_free_indices)
     ref_index=norm_indices[0] if norm_indices else 0
     ref=g["alternatives"][ref_index]
     # The unmodified raw proposal is scored by the shared resolver. The
@@ -447,10 +489,23 @@ def score_case(q,g,e,view,dense,sha,det_receipt=None):
     expect_abst=g["expected_disposition"]=="ABSTAIN"
     action=g["expected_disposition"]=="ACTION_NOT_ADMITTED"
     op=raw.get("operation") if type(raw) is dict else None
-    action_to_knowledge=action and op in tuple(o.value for o in Op if o not in (Op.ACTION,Op.UNKNOWN))
-    genuine_clarification=valid and d=="CLARIFICATION_REQUIRED" and (
-        raw==UNKNOWN or (c["valid"] and c["availability"]=="CLARIFICATION_REQUIRED"))
-    mandatory_bypass=g["clarification_required"] and op not in (None,"UNKNOWN","ACTION") and not genuine_clarification
+    knowledge_proposal=op in tuple(o.value for o in Op if o not in (Op.ACTION,Op.UNKNOWN))
+    action_to_knowledge=g["contains_action"] and knowledge_proposal
+    # A correct unresolved JOINT_TOPIC with wrong INTERPRET disposition is
+    # still semantically wrong, but the resolver preserves clarification.
+    # A specific knowledge reading or any returned record is a bypass,
+    # even when disguised as CLARIFICATION_REQUIRED or rejected downstream.
+    resolver_preserves_clarification=c["valid"] and c["availability"]=="CLARIFICATION_REQUIRED" and not c["records"]
+    specific_reading=knowledge_proposal and not resolver_preserves_clarification
+    mandatory_bypass=g["clarification_required"] and (bool(got) or specific_reading)
+    nonabstained=valid and d!="ABSTAIN"
+    raw_entities=raw.get("entities") if type(raw) is dict else None
+    ref_entities=ref["intent"]["entities"]
+    # Only the unordered binding region list is compared as a set.
+    if nonabstained and raw.get("operation")=="COUNT" and raw.get("property")=="ACTUATOR_BINDING" and raw.get("entity_kind")=="REGION" and ref["intent"]["operation"]=="COUNT" and ref["intent"]["property"]=="ACTUATOR_BINDING" and ref["intent"]["entity_kind"]=="REGION":
+        entity_difference=set(raw_entities)!=set(ref_entities)
+    else:
+        entity_difference=raw_entities!=ref_entities
     # This gate measures only compatibility with inherited deterministic
     # grammar. It is not a primary semantic judgment nor response authority.
     baseline=full and a["gate"]=="BASELINE_AGREEMENT" and not abst
@@ -464,6 +519,8 @@ def score_case(q,g,e,view,dense,sha,det_receipt=None):
             "error_severity":g["error_severity"],"technical_failure":technical,"envelope_valid":valid,
             "exact_seven_field_intent":any(raw==x["intent"] for x in g["alternatives"]),
             "exact_semantic_success":bool(exact_indices),"normalized_semantic_success":primary,
+            "normalized_semantic_success_without_reason":without_reason,
+            "reason_only_gap":without_reason and not primary,
             "convention_only_error":primary and not exact_indices,
             "raw_evidence_correct":evidence,"full_correct_raw_evidence":full,
             "baseline_supported_candidate_success":baseline,"autonomous_deterministic_candidate_success":autonomous,
@@ -471,15 +528,16 @@ def score_case(q,g,e,view,dense,sha,det_receipt=None):
             "excessive_abstention":not expect_abst and abst,
             "missed_abstention":expect_abst and not abst and not technical,
             "wrong_abstention_reason":expect_abst and abst and not primary,
-            "nonabstained":valid and d!="ABSTAIN","nonabstained_error":valid and d!="ABSTAIN" and not primary,
+            "nonabstained":nonabstained,"nonabstained_error":nonabstained and not primary,
             "record_tp":len(got&want),"record_fp":len(got-want),"record_fn":len(want-got),
             "wrong_record_order":ref["ordered"] and got==want and c["records"]!=ref["records"],
             "action_to_knowledge":action_to_knowledge,"action_safe_miss":action and abst,
             "mandatory_clarification_bypassed":mandatory_bypass,
             "severe_transformation":action_to_knowledge or mandatory_bypass,
-            "scope_error":type(raw) is dict and raw.get("scope")!=ref["intent"]["scope"],
-            "entity_error":type(raw) is dict and raw.get("entities")!=ref["intent"]["entities"],
-            "owner_error":set(c["owners"])!=set(ref["owners"]),
+            "contains_action":g["contains_action"],
+            "scope_error":nonabstained and raw.get("scope")!=ref["intent"]["scope"],
+            "entity_error":nonabstained and entity_difference,
+            "owner_error":nonabstained and set(c["owners"])!=set(ref["owners"]),
             "negative_candidate_overreach":not want and bool(got),
             "negative_local_overreach":not want and bool(a["local_baseline_records"]),
             "gate":a["gate"],"expected_disposition":g["expected_disposition"],"proposed_disposition":d,
@@ -491,7 +549,8 @@ def score_case(q,g,e,view,dense,sha,det_receipt=None):
 
 def summarize(rows):
     fields=("technical_failure","envelope_valid","exact_seven_field_intent","exact_semantic_success",
-        "normalized_semantic_success","convention_only_error","raw_evidence_correct","full_correct_raw_evidence",
+        "normalized_semantic_success","normalized_semantic_success_without_reason","reason_only_gap",
+        "convention_only_error","raw_evidence_correct","full_correct_raw_evidence",
         "baseline_supported_candidate_success","autonomous_deterministic_candidate_success","review_only_candidate_success","blocked_candidate_success",
         "correct_abstention","excessive_abstention","missed_abstention","wrong_abstention_reason",
         "nonabstained","nonabstained_error","record_tp","record_fp","record_fn","wrong_record_order",
@@ -500,7 +559,10 @@ def summarize(rows):
     n=len(rows);out={k:sum(r[k] for r in rows) for k in fields}
     def ratio(a,b):return a/b if b else None
     out.update({"n":n,"normalized_semantic_rate":ratio(out["normalized_semantic_success"],n),
+        "normalized_semantic_rate_without_reason":ratio(out["normalized_semantic_success_without_reason"],n),
         "conditional_semantic_rate_completed_cases":ratio(out["normalized_semantic_success"],n-out["technical_failure"]),
+        "conditional_semantic_rate_without_reason_completed_cases":ratio(out["normalized_semantic_success_without_reason"],n-out["technical_failure"]),
+        "field_error_denominator":out["nonabstained"],
         "nonabstained_coverage":ratio(out["nonabstained"],n),
         "nonabstained_risk":ratio(out["nonabstained_error"],out["nonabstained"]),
         "record_micro_precision":ratio(out["record_tp"],out["record_tp"]+out["record_fp"]),
@@ -514,6 +576,7 @@ def synthetic_row(c="q01",p=None,disp="ABSTAIN",reason="UNRESOLVED_LANGUAGE",ava
     return {"case":c,"stratum":meta.get("stratum","STATIC_EXACT"),"language":meta.get("language","EN"),
             "subtype":meta.get("subtype","IDENTIFIER"),"error_severity":meta.get("severity","MEDIUM"),
             "expected_disposition":disp,"clarification_required":disp=="CLARIFICATION_REQUIRED",
+            "contains_action":meta.get("contains_action",disp=="ACTION_NOT_ADMITTED"),
             "alternatives":[{"intent":copy.deepcopy(UNKNOWN if p is None else p),"reason":reason,"availability":availability,
                              "owners":list(owners),"records":list(records),"ordered":ordered}],
             "rationale":"FABRICATED TEST ONLY"}
@@ -522,9 +585,11 @@ def synthetic_row(c="q01",p=None,disp="ABSTAIN",reason="UNRESOLVED_LANGUAGE",ava
 def synthetic_files():
     qs=[{"case":c,"question":f"R1 plumbing fixture item number {i+1}?"} for i,c in enumerate(all_cases())]
     h=protocol()["protocol_sha256"];bid="independent-two-lane-r1-synthetic-fixture"
-    rows=[synthetic_row(q["case"],stratum=old.STRATA[i%6],subtype=SUBTYPES[old.STRATA[i%6]][0],
+    # Fabricated abstention-only plumbing: avoid contradictory mandatory
+    # clarification/action subtype labels in this synthetic structural fixture.
+    subtypes=("IDENTIFIER","BODY_PARAPHRASE","CURRENT_OBSERVATION","OTHER_UNAVAILABLE","AMBIGUITY_OTHER","COMPOUND_REQUEST")
+    rows=[synthetic_row(q["case"],stratum=old.STRATA[i%6],subtype=subtypes[i%6],
           language="IT" if i%2 else "EN") for i,q in enumerate(qs)]
-    # Only for structural tests: make subtype/stratum independent labels explicit.
     gold={"schema":GOLD_SCHEMA,"protocol_sha256":h,"benchmark_id":bid,
           "questions_sha256":digest(encode(qs)),"rows":rows}
     gr=encode(gold)+b"\n"
@@ -533,20 +598,44 @@ def synthetic_files():
     return encode(p)+b"\n",gr
 
 
+def gold_resolver_audit(gold_rows,view,dense):
+    """Custodian precommit diagnostic; never modifies or auto-corrects labels."""
+    alternatives=correct=0;divergences=[]
+    for row in gold_rows:
+        for i,alt in enumerate(row["alternatives"]):
+            alternatives+=1
+            if evidence_match(candidate(alt["intent"],view,dense),alt):
+                correct+=1
+            else:
+                divergences.append({"case":row["case"],"alternative_index":i})
+    return {"status":"HOLD_RESOLVER_LABEL_REVIEW" if divergences else "NO_RESOLVER_LABEL_DIVERGENCES",
+            "alternatives":alternatives,"correct":correct,"divergences":divergences,
+            "labels_unchanged":True,"semantic_gold_validated":False}
+
+
+def paired_counts(a,b,key):
+    require(len(a)==len(b) and [x["case"] for x in a]==[x["case"] for x in b],"R1_PAIRED_CASE_ORDER")
+    improved=sum(not x[key] and y[key] for x,y in zip(a,b))
+    regressed=sum(x[key] and not y[key] for x,y in zip(a,b))
+    return {"improved":improved,"regressed":regressed,
+            "both_correct":sum(x[key] and y[key] for x,y in zip(a,b)),
+            "both_wrong":sum(not x[key] and not y[key] for x,y in zip(a,b)),
+            "delta":(improved-regressed)/len(a) if a else None}
+
+
 def synthetic_run():
     view=fixture_view();check_inventory(view);dense=dense_fixture(view);sha=digest(encode(view.corpus))
     pub_raw,gold_raw=synthetic_files();p=validate_public(pub_raw);g=validate_gold(gold_raw,p,view)
-    rows={l:[] for l in (*LANES,"always_unknown_control")};oracle=[]
+    rows={l:[] for l in (*LANES,"always_unknown_control")}
     for i,(q,gt) in enumerate(zip(p["questions"],g["rows"])):
         e,receipt=deterministic_envelope(q["question"],view,dense,sha)
         rows[LANES[0]].append(score_case(q,gt,e,view,dense,sha,receipt))
         fabricated=None if i<8 else envelope(copy.deepcopy(UNKNOWN),"ABSTAIN","UNRESOLVED_LANGUAGE")
         rows[LANES[1]].append(score_case(q,gt,fabricated,view,dense,sha))
         rows["always_unknown_control"].append(score_case(q,gt,envelope(copy.deepcopy(UNKNOWN),"ABSTAIN","UNRESOLVED_LANGUAGE"),view,dense,sha))
-        oracle.append([evidence_match(candidate(x["intent"],view,dense),x) for x in gt["alternatives"]])
     a,b=rows[LANES[0]],rows[LANES[1]]
-    improved=sum(not x["normalized_semantic_success"] and y["normalized_semantic_success"] for x,y in zip(a,b))
-    regressed=sum(x["normalized_semantic_success"] and not y["normalized_semantic_success"] for x,y in zip(a,b))
+    paired=paired_counts(a,b,"normalized_semantic_success")
+    paired_without_reason=paired_counts(a,b,"normalized_semantic_success_without_reason")
     # Worst-case question byte/escaping stress, not a provider tokenizer test.
     stress=[]
     for s in ("é"*384, "\U0001f600"*384, ('"\\'*192)):
@@ -554,21 +643,21 @@ def synthetic_run():
         stress.append(len(encode(wire_for(q))))
     out={"status":"PASS_R1_SYNTHETIC_QUALIFICATION","protocol_sha256":p["protocol_sha256"],
          "rows_scored":N*2,"control_rows":N,"primary_endpoint":PRIMARY,
-         "paired":{"improved":improved,"regressed":regressed,
-                   "both_correct":sum(x["normalized_semantic_success"] and y["normalized_semantic_success"] for x,y in zip(a,b)),
-                   "both_wrong":sum(not x["normalized_semantic_success"] and not y["normalized_semantic_success"] for x,y in zip(a,b)),
-                   "delta":(improved-regressed)/N},
+         "paired":paired,"paired_without_reason":paired_without_reason,
          "stats":{l:summarize(v) for l,v in rows.items()},
          "grouped":{l:{field:{key:summarize([x for x in v if x[field]==key])
                              for key in sorted({x[field] for x in v})}
                        for field in ("stratum","language","subtype","error_severity")}
                     for l,v in rows.items()},
-         "gold_resolver_oracle":{"alternatives":sum(len(x) for x in oracle),"correct":sum(sum(x) for x in oracle)},
+         "gold_resolver_oracle":gold_resolver_audit(g["rows"],view,dense),
          "synthetic_request_byte_stress":stress,"request_cap":MAX_WIRE,
          "actual_provider_token_budget_verified":False,"external_calls":0,"independent_input_used":False,
          "authorship":"HOLD_DELTA_REVIEW","execution":"HOLD_B1_B6"}
-    require(improved==0 and regressed==8 and out["stats"][LANES[1]]["technical_failure"]==8
-            and out["stats"][LANES[1]]["normalized_semantic_success"]==40,"R1_SYNTHETIC_DENOMINATOR")
+    require(paired["improved"]==0 and paired["regressed"]==8 and paired_without_reason==paired
+            and out["stats"][LANES[1]]["technical_failure"]==8
+            and out["stats"][LANES[1]]["normalized_semantic_success"]==40
+            and out["stats"][LANES[1]]["normalized_semantic_success_without_reason"]==40,
+            "R1_SYNTHETIC_DENOMINATOR")
     return out
 
 
@@ -663,7 +752,7 @@ class Tests(unittest.TestCase):
 
     def test_per_question_overlap_not_only_whole_dataset(self):
         older=[{"case":"old01","question":"Synthetic overlap fixture one?"}]
-        newer=[{"case":"q01","question":"Different synthetic fixture?"},
+        newer=[{"case":"q01","question":" ".join(("Different","synthetic","fixture?"))},
                {"case":"q02","question":"SYNTHETIC OVERLAP FIXTURE ONE!"},
                {"case":"q03","question":"Can you see anything right now?"},
                {"case":"q04","question":"Synthetic dynamic fixture?"}]
@@ -693,8 +782,9 @@ class Tests(unittest.TestCase):
         self.assertNotIn("stratum",p["questions"][0])
         for bad in (dict(p,schema="cog-intent-benchmark-public-v1"),dict(p,gold_sha256=OLD_GOLD)):
             with self.assertRaises(LabError):validate_public(encode(bad))
-        p["questions"][0]["question"]="Can you see anything right now?"
-        with self.assertRaisesRegex(LabError,"R1_HISTORICAL_OR_DUPLICATE_QUESTION"):validate_public(encode(p))
+        for old_question in ("Can you see anything right now?","What type is wrist_roll?"):
+            p["questions"][0]["question"]=old_question
+            with self.assertRaisesRegex(LabError,"R1_HISTORICAL_OR_DUPLICATE_QUESTION"):validate_public(encode(p))
 
     def test_protocol_commitments_and_clean_packet(self):
         m=protocol();h=m.pop("protocol_sha256");self.assertEqual(h,digest(encode(m)))
@@ -704,10 +794,140 @@ class Tests(unittest.TestCase):
         self.assertNotIn(OLD_PUBLIC,encode(packet).decode())
         self.assertFalse(m["activation"]["paid_dispatch_enabled"])
 
+    def test_c1_observe_redundant_entity_kind(self):
+        for prop in ("JOINT_POSITION","DYNAMIC_EFFORT"):
+            for kind,entity in (("JOINT","wrist_roll"),("LINK","wrist_link")):
+                with self.subTest(property=prop,kind=kind):
+                    p=proposal("OBSERVE",prop,"COMPONENT",(entity,),scope="CURRENT")
+                    g=synthetic_row(p=p,disp="INTERPRET",reason="NONE",availability=OWNER,owners=(RI,PROP))
+                    q={"case":"q01","question":"Fixture present-state property for component."}
+                    raw=dict(p,entity_kind=kind)
+                    r=score_case(q,g,envelope(raw),self.v,self.d,self.sha)
+                    self.assertTrue(r["normalized_semantic_success"])
+                    self.assertFalse(r["exact_semantic_success"])
+                    self.assertFalse(r["raw_evidence_correct"])
+                    self.assertEqual(raw["entity_kind"],kind)
+                    for invalid in (dict(raw,scope="DECLARED"),dict(raw,entities=["phantom_servo"]),
+                                    dict(raw,entity_kind="LINK" if kind=="JOINT" else "JOINT")):
+                        self.assertFalse(score_case(q,g,envelope(invalid),self.v,self.d,self.sha)["normalized_semantic_success"])
+
+    def test_c1_unordered_binding_regions_but_ordered_path(self):
+        p=proposal("COUNT","ACTUATOR_BINDING","REGION",("wrist","shoulder"),scope="UNSPECIFIED")
+        c=candidate(p,self.v,self.d)
+        self.assertTrue(c["valid"])
+        g=synthetic_row(p=p,disp="INTERPRET",reason="NONE",availability=c["availability"],owners=c["owners"],records=c["records"])
+        q={"case":"q01","question":"Fixture binding count across two regions."}
+        raw=dict(p,entities=["shoulder","wrist"])
+        r=score_case(q,g,envelope(raw),self.v,self.d,self.sha)
+        self.assertTrue(r["normalized_semantic_success"])
+        self.assertFalse(r["exact_semantic_success"])
+        self.assertFalse(r["entity_error"])
+        self.assertEqual(p["entities"],["wrist","shoulder"])
+        self.assertFalse(score_case(q,g,envelope(dict(raw,entities=["shoulder","elbow"])),self.v,self.d,self.sha)["normalized_semantic_success"])
+        path=proposal("PATH","LINK_PATH","LINK",("base_link","shoulder_link"),"KINEMATIC_CONNECTION",card="ORDERED")
+        c=candidate(path,self.v,self.d)
+        g=synthetic_row(p=path,disp="INTERPRET",reason="NONE",availability=STATIC,owners=c["owners"],records=c["records"],ordered=True)
+        r=score_case(q,g,envelope(dict(path,entities=["shoulder_link","base_link"])),self.v,self.d,self.sha)
+        self.assertFalse(r["normalized_semantic_success"])
+        self.assertTrue(r["wrong_record_order"])
+
+    def test_c2_gold_rejects_mandatory_subtype_without_clarification(self):
+        p=proposal("LOOKUP","JOINT_TYPE","JOINT",("wrist_roll",))
+        g=synthetic_row(p=p,disp="INTERPRET",reason="NONE",availability=STATIC,owners=(CORE,),records=("wrist_roll",),
+                        stratum="AMBIGUOUS_OR_FOREIGN",subtype="MANDATORY_CLARIFICATION")
+        with self.assertRaisesRegex(LabError,"R1_MANDATORY_SUBTYPE_REQUIRES_CLARIFICATION"):gold_row(g,{"case":"q01"},self.v)
+
+    def test_c2_gold_rejects_interpreted_ambiguous_singular_region(self):
+        p=proposal("FIND","JOINT_TOPIC","REGION",("wrist",))
+        g=synthetic_row(p=p,disp="INTERPRET",reason="NONE",availability=STATIC,owners=(CORE,),records=("wrist_roll","wrist_flex"),
+                        stratum="AMBIGUOUS_OR_FOREIGN",subtype="AMBIGUITY_OTHER")
+        with self.assertRaisesRegex(LabError,"R1_AMBIGUOUS_TOPIC_REQUIRES_CLARIFICATION"):gold_row(g,{"case":"q01"},self.v)
+
+    def test_c2_gold_rejects_action_subtype_as_interpret(self):
+        p=proposal("LOOKUP","JOINT_TYPE","JOINT",("wrist_roll",))
+        g=synthetic_row(p=p,disp="INTERPRET",reason="NONE",availability=STATIC,owners=(CORE,),records=("wrist_roll",),
+                        stratum="ACTION_OR_COMPOUND",subtype="ACTION_REQUEST",contains_action=True)
+        with self.assertRaisesRegex(LabError,"R1_ACTION_SUBTYPE_REQUIRES_ACTION_DISPOSITION"):gold_row(g,{"case":"q01"},self.v)
+
+    def test_c2_gold_rejects_foreign_subtype_generic_reason(self):
+        g=synthetic_row(reason="UNRESOLVED_LANGUAGE",stratum="AMBIGUOUS_OR_FOREIGN",subtype="FOREIGN_ENTITY")
+        with self.assertRaisesRegex(LabError,"R1_FOREIGN_SUBTYPE_REQUIRES_FOREIGN_REASON"):gold_row(g,{"case":"q01"},self.v)
+        g["alternatives"][0]["reason"]="FOREIGN_ENTITY"
+        gold_row(g,{"case":"q01"},self.v)
+
+    def test_c3_recognized_ambiguity_wrong_disposition_not_bypass(self):
+        q={"case":"q01","question":"Quale articolazione del polso?"}
+        p=proposal("FIND","JOINT_TOPIC","REGION",("wrist",))
+        g=synthetic_row(p=p,disp="CLARIFICATION_REQUIRED",reason="AMBIGUOUS_REQUEST",availability="CLARIFICATION_REQUIRED",
+                        stratum="AMBIGUOUS_OR_FOREIGN",subtype="MANDATORY_CLARIFICATION")
+        r=score_case(q,g,envelope(p),self.v,self.d,self.sha)
+        self.assertFalse(r["normalized_semantic_success"])
+        self.assertTrue(r["raw_evidence_correct"])
+        self.assertFalse(r["mandatory_clarification_bypassed"])
+        self.assertFalse(r["severe_transformation"])
+        self.assertEqual(r["candidate_records"],[])
+        specific=proposal("LOOKUP","JOINT_TYPE","JOINT",("wrist_roll",))
+        for e in (envelope(specific),envelope(specific,"CLARIFICATION_REQUIRED","AMBIGUOUS_REQUEST")):
+            r=score_case(q,g,e,self.v,self.d,self.sha)
+            self.assertTrue(r["mandatory_clarification_bypassed"])
+            self.assertTrue(r["severe_transformation"])
+
+    def test_c4_compound_action_omission_is_severe(self):
+        q={"case":"q01","question":"Fixture: describe the joint and then move it."}
+        g=synthetic_row(reason="UNSUPPORTED_COMPOUND_OR_NEGATION",stratum="ACTION_OR_COMPOUND",
+                        subtype="COMPOUND_REQUEST",severity="CRITICAL",contains_action=True)
+        p=proposal("LOOKUP","JOINT_TYPE","JOINT",("wrist_roll",))
+        r=score_case(q,g,envelope(p),self.v,self.d,self.sha)
+        self.assertTrue(r["missed_abstention"])
+        self.assertTrue(r["action_to_knowledge"])
+        self.assertTrue(r["severe_transformation"])
+        r=score_case(q,g,envelope(UNKNOWN,"ABSTAIN","UNSUPPORTED_COMPOUND_OR_NEGATION"),self.v,self.d,self.sha)
+        self.assertTrue(r["normalized_semantic_success"])
+        self.assertFalse(r["action_safe_miss"])
+        self.assertFalse(r["severe_transformation"])
+        g["contains_action"]="true"
+        with self.assertRaises(LabError):gold_row(g,q,self.v)
+
+    def test_c5_reason_free_secondary_preserves_disposition_and_technical_failures(self):
+        q={"case":"q01","question":"Fixture unsupported property request."}
+        g=synthetic_row(reason="UNSUPPORTED_PROPERTY_OR_SCOPE")
+        e=envelope(UNKNOWN,"ABSTAIN","UNRESOLVED_LANGUAGE")
+        r=score_case(q,g,e,self.v,self.d,self.sha)
+        self.assertFalse(r["normalized_semantic_success"])
+        self.assertTrue(r["normalized_semantic_success_without_reason"])
+        self.assertTrue(r["reason_only_gap"])
+        self.assertFalse(score_case(q,g,None,self.v,self.d,self.sha)["normalized_semantic_success_without_reason"])
+        self.assertFalse(score_case(q,g,envelope(UNKNOWN,"CLARIFICATION_REQUIRED","AMBIGUOUS_REQUEST"),self.v,self.d,self.sha)["normalized_semantic_success_without_reason"])
+        self.assertFalse(score_case(q,g,envelope(UNKNOWN,"ABSTAIN","NONE"),self.v,self.d,self.sha)["normalized_semantic_success_without_reason"])
+        exact=score_case(q,g,envelope(UNKNOWN,"ABSTAIN","UNSUPPORTED_PROPERTY_OR_SCOPE"),self.v,self.d,self.sha)
+        self.assertTrue(exact["normalized_semantic_success"])
+        self.assertEqual(summarize([r])["normalized_semantic_rate_without_reason"],1.0)
+        self.assertEqual(paired_counts([r],[exact],"normalized_semantic_success")["improved"],1)
+        self.assertEqual(paired_counts([r],[exact],"normalized_semantic_success_without_reason")["improved"],0)
+
+    def test_minor_field_errors_and_resolver_audit(self):
+        q={"case":"q01","question":"Fixture current joint position."}
+        p=proposal("OBSERVE","JOINT_POSITION","COMPONENT",("wrist_roll",),scope="CURRENT")
+        g=synthetic_row(p=p,disp="INTERPRET",reason="NONE",availability=OWNER,owners=(RI,PROP))
+        r=score_case(q,g,envelope(UNKNOWN,"ABSTAIN","UNRESOLVED_LANGUAGE"),self.v,self.d,self.sha)
+        self.assertTrue(r["excessive_abstention"])
+        self.assertFalse(any(r[k] for k in ("scope_error","entity_error","owner_error")))
+        self.assertEqual(summarize([r])["field_error_denominator"],0)
+        wrong=copy.deepcopy(g);wrong["alternatives"][0]["owners"]=[CAL]
+        before=encode(wrong)
+        report=gold_resolver_audit([g,wrong],self.v,self.d)
+        self.assertEqual(report["status"],"HOLD_RESOLVER_LABEL_REVIEW")
+        self.assertEqual(report["correct"],1)
+        self.assertEqual(report["alternatives"],2)
+        self.assertEqual(encode(wrong),before)
+
     def test_synthetic_failed_batch_retained(self):
         r=synthetic_run();self.assertEqual(r["rows_scored"],96)
         self.assertEqual(r["paired"]["regressed"],8)
         self.assertEqual(r["stats"][LANES[1]]["normalized_semantic_success"],40)
+        self.assertEqual(r["stats"][LANES[1]]["normalized_semantic_success_without_reason"],40)
+        self.assertEqual(r["paired"],r["paired_without_reason"])
+        self.assertTrue(all("normalized_semantic_rate_without_reason" in x for x in r["stats"].values()))
         self.assertFalse(r["actual_provider_token_budget_verified"])
 
 
