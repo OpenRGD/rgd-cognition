@@ -6,7 +6,10 @@
     "README.md",
     "SECURITY.md",
     "docs/ROADMAP.md",
-    "tools/check_rc02a_scope.py"
+    "tools/check_rc02a_scope.py",
+    "src/rgd_cognition/attention_c1.py",
+    "src/rgd_cognition/core_b_c1.py",
+    "src/rgd_cognition/core_b_adapter.py"
   ],
   "added": [
     "docs/COG-RC-03C.md",
@@ -58,6 +61,10 @@
     "tests_m2_fence/test_attention_session.py",
     "docs/COG-M2-1B3A-SESSION-FENCING.md",
     ".github/workflows/m21b3a-session-fencing.yml",
-    "tools/check_m21b3a_scope.py"
+    "tools/check_m21b3a_scope.py",
+    "src/rgd_cognition/ri_utc.py",
+    "tests_m2_fence/test_ri_utc.py",
+    "tools/check_ri_utc_scope.py",
+    "docs/COG-M21B3A1-RI-UTC.md"
   ]
 }

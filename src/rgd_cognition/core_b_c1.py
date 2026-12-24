@@ -1,6 +1,6 @@
 """Opt-in C1 producer -> Core-B local consumer; no second C0 admission.
 
-Exact C1 source preserved. Source sample transport/authentication remains external.
+UTC grammar is a fixture choice. Source transport and authentication remain external.
 """
 from __future__ import annotations
 from copy import deepcopy
@@ -9,15 +9,16 @@ from uuid import uuid4
 
 from .attention_c1 import ImuAttention, _validate, _digest
 from .contracts import validate, local_digest
+from .ri_utc import UtcProfile
 from .rgd_context import validate_context
 from .core_b_adapter import (CoreBSchema, LocalOwners, Limits, KernelSession,
                              BridgeError, require, digest, make_goal, check_detail)
 
 
 def cue_goal(schema, cue, *, context, created_ns: int, clock_domain: str,
-             producer_ref: str, budget: dict):
+             producer_ref: str, budget: dict, utc_profile: UtcProfile | None = None):
     """Explicit host capture time; conservative ns/ms conversion never renews TTL."""
-    _validate("AttentionCue", cue)
+    _validate("AttentionCue", cue, utc_profile=utc_profile)
     require(_digest({k: v for k, v in cue.items() if k != "cue_id"}) == cue["cue_id"], "CUE_DIGEST_MISMATCH")
     require(cue["cue_kind"] == "IMU_DISCREPANCY", "UNSUPPORTED_CUE")
     require(type(created_ns) is int and created_ns >= 0, "CREATION_TIME_REQUIRED")
@@ -51,19 +52,22 @@ class CoreBAttentionHost:
     configuration, not a verified/exclusive distributed lease or a Life epoch.
     """
     def __init__(self, schema_bytes, *, context_supplier, binding, policy=None,
-                 attention_policy=None, clock=monotonic_ns, role_fence=0):
+                 attention_policy=None, clock=monotonic_ns, role_fence=0,
+                 utc_profile: UtcProfile | None = None):
         require(type(role_fence) is int and 0 <= role_fence <= 2147483647, "INVALID_ROLE_FENCE")
         self._clock, self._supplier = clock, context_supplier
         self._policy = policy or Limits()
         self.schema = CoreBSchema(schema_bytes)
         self.owners = LocalOwners()
-        self.attention = ImuAttention(binding, policy=attention_policy, clock=clock)
+        self._utc_profile = utc_profile
+        self.attention = ImuAttention(binding, policy=attention_policy, clock=clock,
+                                      utc_profile=utc_profile)
         self.runtime_id = "cog.core-b.runtime:" + str(uuid4())
         self._fence, self._closed = role_fence, False
         self._resource = "UNKNOWN"
         self.work = KernelSession(self.schema, owners=self.owners, policy=self._policy,
                                   context_supplier=self._context, clock_ms=lambda: self.attention.now() // 1000000,
-                                  clock_domain=self.attention.session_id)
+                                  clock_domain=self.attention.session_id, utc_profile=utc_profile)
 
     def _context(self):
         view = deepcopy(self._supplier())
@@ -95,6 +99,7 @@ class CoreBAttentionHost:
                 return {"attention": result, "proposal": None}
             created_ns = self.attention.now()
             package = cue_goal(self.schema, result["cue"], context=ctx, created_ns=created_ns,
+                utc_profile=self._utc_profile,
                 clock_domain=self.attention.session_id, producer_ref=self.owners.producer(self.owners.attention)[0],
                 budget={"wall_time_ms": 1000, "steps": 2, "subgoals": 0, "depth": 0, "queue_items": 1})
             # At a fractional ns tick the conservative ceil(start_ms) may be

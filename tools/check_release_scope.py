@@ -12,7 +12,9 @@ import subprocess
 BASE = "b601674bf3a539ce029e1c2253c2ae4b49e291e9"
 BASE_TREE = "aec46c865420d0d975fef4ca420e973e8d723ae3"
 MODIFIED = frozenset({"README.md", "SECURITY.md", "docs/ROADMAP.md",
-                      "tools/check_rc02a_scope.py"})
+                      "tools/check_rc02a_scope.py",
+                      "src/rgd_cognition/attention_c1.py", "src/rgd_cognition/core_b_c1.py",
+                      "src/rgd_cognition/core_b_adapter.py"})
 REQUIRED_ADDITIONS = frozenset({"docs/COG-RC-03C.md", "tools/check_release_scope.py",
     "tools/release-scope.json", "tests_release/test_release_scope.py",
     ".github/workflows/release-readiness.yml"})
@@ -92,7 +94,9 @@ def check():
             modes[path] = header.split(" ", 1)[0]
     verify_delta(raw, rows, modes)
     subprocess.run(["git", "diff", "--check", BASE, "HEAD"], check=True)
-    print("RELEASE_SCOPE_PASS: fixed RC02A tree + exact reviewed delta; previous runtime/schemas preserved.")
+    from check_ri_utc_scope import check as check_ri_utc
+    check_ri_utc()
+    print("RELEASE_SCOPE_PASS: fixed RC02A tree, explicit C1/Work UTC delta and original schemas.")
 
 
 if __name__ == "__main__":

@@ -17,6 +17,8 @@ from typing import Callable
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
+from .ri_utc import UtcProfile
+
 CORE_B_COMMIT = "55a034ceb1cdaab8bed6848fcdde85c9436bc9e0"
 CORE_B_SCHEMA_BLOB = "ac1eb0809384214f81164bfc5a9daf8ad7ec66e0"
 ENCODING_PROFILE = "COG_CORE_B_SORTED_JSON_INTEGER_V1"
@@ -202,10 +204,13 @@ class KernelSession:
     are executed. Results are admitted as UNVERIFIED, never as physical success.
     """
     def __init__(self, schema: CoreBSchema, *, owners: LocalOwners, policy: Limits,
-                 context_supplier: Callable[[], dict], clock_ms: Callable[[], int], clock_domain: str):
+                 context_supplier: Callable[[], dict], clock_ms: Callable[[], int], clock_domain: str,
+                 utc_profile: UtcProfile | None = None):
         require(isinstance(schema, CoreBSchema) and isinstance(owners, LocalOwners)
                 and isinstance(policy, Limits), "INVALID_HOST_CONFIGURATION")
         require(type(clock_domain) is str and REF.fullmatch(clock_domain), "INVALID_CLOCK_DOMAIN")
+        require(utc_profile is None or utc_profile is UtcProfile.RI_V1, "INVALID_UTC_PROFILE")
+        self._utc_profile = utc_profile
         self.schema, self._owners, self._policy = schema, owners, policy
         self._supplier, self._clock, self.clock_domain = context_supplier, clock_ms, clock_domain
         self._lock = RLock()
@@ -402,7 +407,7 @@ class KernelSession:
                     from .attention_c1 import _validate, _digest
                     require(channel is self._owners.attention, "ATTENTION_OWNER_REQUIRED")
                     cue = task_detail["source_cue"]
-                    _validate("AttentionCue", cue)
+                    _validate("AttentionCue", cue, utc_profile=self._utc_profile)
                     require(_digest({k: v for k, v in cue.items() if k != "cue_id"}) == cue["cue_id"],
                             "TASK_CUE_DIGEST_MISMATCH")
                     require(cue["context_revision"] == ctx["revision"] and
