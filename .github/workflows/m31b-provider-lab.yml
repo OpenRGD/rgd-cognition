@@ -54,9 +54,11 @@ jobs:
       - name: Preserve historical and new exact scope
         run: |
           python tools/check_m31a_scope.py --end fc29bee5375ee88ae4221db152d3d7aaeee5ace1
-          python tools/check_release_scope.py
+          python tools/check_c1_historical.py release
           python tools/check_m31b_scope.py --end df8e9d980bad437edf89c79e2c6c689ef82f1ec9
   real-provider:
+    # Expensive historical experiment; not a C.1 acceptance gate.
+    if: github.event_name == 'workflow_dispatch'
     name: pinned-model-comparison
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.head_ref == 'feat/cog-m3-1b-local-provider-lab')
     needs: conformance

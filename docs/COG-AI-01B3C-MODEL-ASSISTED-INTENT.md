@@ -1,0 +1,34 @@
+# COG-AI-01B.3C — Model-assisted intent and deterministic evidence validation
+
+21 December 2026. Additive to #30 exact 6d03ec66208f269223b51e06759465d0b96f137b. No change to prior 77 questions, router, canonical profile, corpus, embedding space, persistent index, provider body pilot, Work/RI/PROP/Memory admission or motor I/O.
+
+## Contract and trust boundary
+
+A common seven-field proposal: operation, property, entity_kind, entities, relation, scope, cardinality. No model-supplied availability, owners, evidence, arbitrary queries, tool calls or authority. Strict field types/enums, bounded entity lists, exact declared entity/region membership, cross-slot checks, then the existing deterministic B.3B resolver for evidence eligibility. Two local-only missing-evidence labels: VISUAL_OBSERVATION (RI acquisition plus future Perception derivation owner) and DYNAMIC_EFFORT (RI/PROP evidence candidate). The prior B.3B vision/effort expectations remain frozen; these refinements belong to the new pilot taxonomy. Perception is an owner hint per RI README, not a confirmed available service; dynamic effort requires actual metrological/owner qualification. No current observation or physical fact is derived.
+
+The semantic gate compares the proposed slots to the existing controlled grammar. A known question with matching slots yields BASELINE_AGREEMENT, not proof of truth or independent semantic verification. A valid but conflicting proposal gives BASELINE_DISAGREEMENT. Foreign explicit identifiers, compound/unsupported syntax and language blockers cannot be overridden. A novel question gives SEMANTIC_REVIEW_REQUIRED even if all slots and eligible facts validate. Only on baseline agreement may the already deterministic result appear as local baseline records. Candidate labels/IDs in reports are review diagnostics, never admitted model evidence. No model proposal is granted authority, disclosed to an answering model or forwarded to owners. A plausible wrong proposal on an unseen question cannot be detected by schema/field validity alone; manual/independent semantic review remains a blocker. Nothing is added to the 750 ms Work gate.
+
+## Compare three interpreters
+
+1. Existing deterministic B.3B unchanged, regression 77 cases against the same dense results.
+2. External local-model replay adapter: exact common logical request (instructions, ordered questions, schema). Import a bounded JSON file with schema cog-local-intent-replay-v1, logical_sha256, model, proposals. Model/runtime identity, actual invocation and timings are NOT attested; this is a replay/import interface, not installation or execution of a local LLM. No new dependency or local server. A later owner-qualified local runner should supply real model/quantization/runtime commitments and latency.
+3. Existing SO-101 BYOK Astra adapter: single explicit hash-approved Responses request, fixed endpoint and model, medium reasoning, no tools, store=false, background=false, 1536 max output tokens, <=8192 request bytes, 60s local wall cap, no redirects or automatic retry. Exact logical and wire digests, approved source corpus/revision/receipt binding, locally exclusive attempt marker, private exact response bytes and full assessment report. Request contains only eight pilot questions and generic public intent ontology, no private profile, raw evidence, local IDs/hashes/paths, memory or observations. Some questions contain public joint names. Review exact payload before dispatch. Store=false is not zero retention. API key from existing dedicated OS keyring wrapper; billing project not independently verified. Byte limit is not a guaranteed input-token or cost cap. No API in CI. Model response strict structural parsing and finite validation; refusal, tool output, incomplete or wrong model stop. Case IDs/order exact, no partial successes hidden. Raw response kept private; never publish credentials or identifiers.
+
+## Evaluation
+
+Eight frozen targeted questions: four known B.3B failures (idiom, body, vision, effort) plus four contrast cases (material, ambiguity, current pose, action). Expected typed slots, eligibility status, owners and exact candidate record sets are author-designed labels, not blind independent assessment and never part of API input. New semantic taxonomy for vision and effort; no revision of historical scores. Compare exact slot match separately from candidate evidence correctness and semantic gate. A fabricated reference proposal batch validates adapter behavior, NOT a measured model result. Additional tests: a schema-valid wrong property, a valid wrong intent for unknown wording, invalid cross-field combinations, out-of-scope identifier, command/compound override, stale payload, request binding, replay scope, refusal and token cap. Generalization stays HOLD even for perfect pilot scores. Independent reviewer should author fresh question/intent pairs without using this implementation or the 8 pilot labels; evaluate once on frozen candidate, retain disagreements and clarify ambiguous gold labels before promotion.
+
+## Execution
+
+Reuse prior venv, model, corpus and receipt. No new index or point mutations in real modes. B.3 cooperative receipt lock, one operator at a time; temporary Qdrant container reopens existing volume for exact filtered reads, source and receipt checked before/after. Synthetic CI builds and removes only its own volume. Use:
+    python -B scripts/cog_model_assisted_intent.py self-test
+    python -B scripts/cog_model_assisted_intent.py evaluate [common B.3 args]
+    python -B scripts/cog_model_assisted_intent.py prepare [common args] --plan /private/intent-plan.json
+Review request and exact plan SHA. Optional one explicit paid request:
+    with-robot-openai so101-dev python -B scripts/cog_model_assisted_intent.py send [common args] --plan /private/intent-plan.json --approve-plan-sha256 REVIEWED_SHA
+Local replay:
+    python -B scripts/cog_model_assisted_intent.py import-local [common args] --plan /private/intent-plan.json --approve-plan-sha256 REVIEWED_SHA --reply /private/local-reply.json
+
+Local runner must use logical.instructions, logical.questions, logical.output_schema (no expected labels); package its result as {"schema":"cog-local-intent-replay-v1","logical_sha256":"...","model":"local-model-label","proposals":[{"case":"...","intent":{...}}]}. No fake latency or inference claim. Real provider result stores exact raw response and full report in private receipt directory. Do not retry after marker even if result failed; independent charge review. No distributed exactly-once or remote cancellation guarantee. No external API or local model activation implicit in evaluate/prepare/import-local.
+
+Next: actual Fedora baseline and one reviewed paid proposal pilot, independent semantic evaluator, local-model runner qualification and explicit owner contract review. No general router release, automatic disclosure, actuation or merge from this lab.

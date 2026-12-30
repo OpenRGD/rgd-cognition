@@ -1,0 +1,25 @@
+name: COG-AI-01B.3B typed intent (historical #42)
+# Frozen research; do not repeat it for the C.1 integration candidate.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 6474e97213ff26da7106b4c878ba8556d8eb3103
+          persist-credentials: false
+      - run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --only-binary=:all: -r requirements/cog-ai-01b2.txt
+      - run: .venv/bin/python -B scripts/cog_hybrid_retrieval.py self-test
+      - run: .venv/bin/python -B scripts/cog_deliberative_context.py self-test
+      - run: .venv/bin/python -B scripts/cog_epistemic_intent.py self-test
+      - run: .venv/bin/python -B -O scripts/cog_epistemic_intent.py self-test
+      - run: bash scripts/fetch_cog_e5_assets.sh model
+      - run: docker pull docker.io/qdrant/qdrant@sha256:82ffd84c4e2fff9634e7d2ef1e48c17f397585e0f96e6d90362b95c89d8e6439
+      - run: .venv/bin/python -B scripts/cog_epistemic_intent.py smoke --model-dir model

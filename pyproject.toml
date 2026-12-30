@@ -5,17 +5,23 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "rgd-cognition"
 version = "0.1.0a1"
-description = "Non-actuating OpenRGD cognitive contracts and offline foundation"
+description = "OpenRGD non-actuating cognitive runtime and grounded knowledge candidate"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 dependencies = ["jsonschema==4.26.0"]
 
+[project.optional-dependencies]
+knowledge = ["onnxruntime==1.31.1", "tokenizers==0.22.1", "numpy==2.3.5", "json5==0.12.1"]
+
 [project.scripts]
 rgd-cognition = "rgd_cognition.__main__:main"
 
-[tool.setuptools.packages.find]
-where = ["src"]
+# Preserve the original laboratory modules and imports byte-for-byte; one wheel.
+[tool.setuptools]
+packages = ["rgd_cognition", "rgd_cognition.worker_lab", "rgd_cognition.service_lab"]
+py-modules = ["cog_benchmark_protocol_r1","cog_benchmark_runner_r1","cog_deliberative_context","cog_epistemic_intent","cog_hybrid_retrieval","cog_independent_benchmark","cog_interactive_playground","cog_local_intent_runner","cog_local_knowledge","cog_model_assisted_intent","cog_routing_consolidation","cog_selective_intent","cog_semantic_composer","qdrant_local_knowledge_lab"]
+package-dir = {"" = "scripts", "rgd_cognition" = "src/rgd_cognition"}
 
 [tool.setuptools.package-data]
 rgd_cognition = ["schemas/*.json"]

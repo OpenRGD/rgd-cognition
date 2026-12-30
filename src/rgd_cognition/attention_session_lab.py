@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from threading import current_thread
 
 from .attention_c1 import SourceBinding, _validate
+from .ri_utc import UtcProfile
 from .attention_c1_demo import fixture_binding
 from .contracts import encode
 from .core_b_adapter import BridgeError, Limits, digest
@@ -61,12 +62,14 @@ class AttentionSessionLab:
     not order remote revocation. No external IO or worker runs here.
     """
     def __init__(self, schema_bytes, *, resolver, clock_ns, read_current,
-                 enabled=False):
+                 enabled=False, utc_profile: UtcProfile | None = None):
         _require(type(enabled) is bool and enabled, "FENCE_LAB_DISABLED")
         _require(type(resolver) is RGDContextResolver and callable(clock_ns)
                  and callable(read_current), "INVALID_LAB_CONFIGURATION")
         _require(type(schema_bytes) is bytes and 0 < len(schema_bytes) <= 65536,
                  "INVALID_LAB_CONFIGURATION")
+        _require(utc_profile is None or utc_profile is UtcProfile.RI_V1, "INVALID_UTC_PROFILE")
+        self._utc_profile = utc_profile
         self._schema, self._resolver = schema_bytes, resolver
         self._clock, self._read_current = clock_ns, read_current
         self._thread, self._busy = current_thread(), False
@@ -183,7 +186,8 @@ class AttentionSessionLab:
             _require(view["reference_status"] == "SOURCE_INTEGRITY_VERIFIED",
                      "CONTEXT_NOT_CURRENT")
             self._host = CoreBAttentionHost(self._schema, context_supplier=self._resolver.read,
-                binding=fixture_binding(), policy=Limits(enabled=True), clock=self._now)
+                binding=fixture_binding(), policy=Limits(enabled=True), clock=self._now,
+                utc_profile=self._utc_profile)
             self._scope = FixtureScope(self._host.runtime_id, self._host.attention.session_id,
                                        self._host.attention.binding, view["context_revision"])
             self._gate(opening=True)
@@ -228,7 +232,7 @@ class AttentionSessionLab:
         """
         def ingest(now, work):
             encode(sample)
-            _validate("ConsoleImuRecord", sample)
+            _validate("ConsoleImuRecord", sample, utc_profile=self._utc_profile)
             b = self._scope.binding
             _require(tuple(sample[k] for k in ("robot_id", "source_id", "sensor_id",
                 "sensor_frame_id", "session_id")) ==

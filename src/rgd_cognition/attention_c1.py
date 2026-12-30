@@ -19,6 +19,8 @@ from uuid import uuid4
 
 from jsonschema import Draft202012Validator, FormatChecker
 
+from .ri_utc import UtcProfile, valid_ri_label
+
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _SCHEMA = json.loads((Path(__file__).parent / "schemas/attention-c1.schema.json").read_text(encoding="utf-8"))
@@ -40,6 +42,13 @@ _VALIDATORS = {name: Draft202012Validator(
     format_checker=_FORMATS) for name in ("ConsoleImuRecord", "AttentionCue")}
 
 
+# Separate schema checkers. Changing a session never changes another session.
+_RI_FORMATS = FormatChecker()
+_RI_FORMATS.checks("date-time")(valid_ri_label)
+_RI_VALIDATORS = {key: validator.evolve(format_checker=_RI_FORMATS)
+                  for key, validator in _VALIDATORS.items()}
+
+
 class AttentionError(ValueError):
     """Stable code only, with no private sample or exception text."""
 
@@ -51,11 +60,16 @@ def _digest(value) -> str:
     return "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
-def _validate(name: str, value: dict) -> dict:
+def _validate(name: str, value: dict, *, utc_profile: UtcProfile | None = None) -> dict:
+    if utc_profile is not None and utc_profile is not UtcProfile.RI_V1:
+        raise AttentionError("INVALID_UTC_PROFILE")
+    validators = _VALIDATORS if utc_profile is None else _RI_VALIDATORS
     try:
-        if type(value) is not dict or next(_VALIDATORS[name].iter_errors(value), None) is not None:
+        if type(value) is not dict or next(validators[name].iter_errors(value), None) is not None:
             raise AttentionError("INVALID_" + name.upper())
         raw = json.dumps(value, allow_nan=False, ensure_ascii=False).encode("utf-8")
+        if utc_profile is UtcProfile.RI_V1 and name == "AttentionCue" and value["origin"] != "SYNTHETIC":
+            raise AttentionError("RI_PROFILE_FIXTURE_ONLY")
         if len(raw) > 16384:
             raise AttentionError("PAYLOAD_LIMIT")
     except AttentionError:
@@ -125,9 +139,15 @@ class ImuAttention:
     There is no network/device reader and no automatic source-session rollover.
     """
     def __init__(self, binding: SourceBinding, *, policy: AttentionPolicy | None = None,
-                 clock: Callable[[], int] = monotonic_ns):
+                 clock: Callable[[], int] = monotonic_ns, utc_profile: UtcProfile | None = None):
         if not isinstance(binding, SourceBinding):
             raise AttentionError("SOURCE_BINDING_REQUIRED")
+        if utc_profile is not None:
+            if utc_profile is not UtcProfile.RI_V1:
+                raise AttentionError("INVALID_UTC_PROFILE")
+            if binding.mode != "SYNTHETIC_REPLAY":
+                raise AttentionError("RI_PROFILE_FIXTURE_ONLY")
+        self._utc_profile = utc_profile
         self.binding = binding
         self.policy = policy if policy is not None else AttentionPolicy()
         if not isinstance(self.policy, AttentionPolicy):
@@ -188,7 +208,7 @@ class ImuAttention:
             self._clear_window()
             return self._result("REJECTED", "OBSERVATION_NOT_FRESH")
         try:
-            _validate("ConsoleImuRecord", payload)
+            _validate("ConsoleImuRecord", payload, utc_profile=self._utc_profile)
         except AttentionError:
             self._clear_window()
             raise
@@ -257,7 +277,8 @@ class ImuAttention:
             "life_id": None, "chronon_status": "NOT_CONNECTED", "may_actuate": False,
         }
         cue["cue_id"] = _digest(cue)
-        return self._result("CUE", reason, _validate("AttentionCue", cue))
+        return self._result("CUE", reason,
+                            _validate("AttentionCue", cue, utc_profile=self._utc_profile))
 
     def stats(self) -> dict:
         return {"closed": self._closed, "proposals": self._proposals,

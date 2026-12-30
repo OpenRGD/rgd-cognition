@@ -1,0 +1,30 @@
+name: COG-AI-01B.3C.2A.7 routing consolidation (historical #42)
+# Frozen research; do not repeat it for the C.1 integration candidate.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 6474e97213ff26da7106b4c878ba8556d8eb3103
+          persist-credentials: false
+      - run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --only-binary=:all: -r requirements/cog-ai-01b2.txt
+      - name: Preserve prior contracts and routing
+        run: |
+          .venv/bin/python -B scripts/cog_model_assisted_intent.py self-test
+          .venv/bin/python -B scripts/cog_independent_benchmark.py self-test
+          .venv/bin/python -B scripts/cog_semantic_composer.py self-test
+          .venv/bin/python -B scripts/cog_selective_intent.py self-test
+      - run: .venv/bin/python -B scripts/cog_routing_consolidation.py self-test
+      - run: .venv/bin/python -B -O scripts/cog_routing_consolidation.py self-test
+      - name: Synthetic consolidation and separate protocol qualification
+        run: .venv/bin/python -B scripts/cog_routing_consolidation.py qualify
+      - name: Exact protocol proposal
+        run: .venv/bin/python -B scripts/cog_routing_consolidation.py protocol

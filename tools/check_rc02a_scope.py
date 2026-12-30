@@ -1,5 +1,6 @@
 """CI-only strict RC02A patch scope; reviewed RI02 baseline, no schema repin."""
 import subprocess
+import sys
 
 BASE = "9235d3759b263bfde2d8644c46845e9a338e9238"
 RC02A = "b601674bf3a539ce029e1c2253c2ae4b49e291e9"
@@ -33,8 +34,10 @@ def check():
                          "; missing=" + str(sorted(expected - actual)))
     subprocess.run(["git", "diff", "--check", BASE, RC02A], check=True)
     print("RC02A historical exact delta preserved.")
-    from check_release_scope import check as check_release
-    check_release()
+    # The release manifest describes frozen #25. C.1 has its own exact
+    # three-parent delta. Enforce both for direct calls and imported guards.
+    subprocess.run([sys.executable, "-B", "tools/check_c1_historical.py", "release"], check=True)
+    subprocess.run([sys.executable, "-B", "tools/check_c1_scope.py"], check=True)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,22 @@
+name: COG-AI-01C interactive grounded playground (historical #42)
+# Frozen research; do not repeat it for the C.1 integration candidate.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  playground:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 6474e97213ff26da7106b4c878ba8556d8eb3103
+          persist-credentials: false
+      - run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --only-binary=:all: -r requirements/cog-ai-01b2.txt
+      - run: bash scripts/fetch_cog_e5_assets.sh model
+      - run: docker pull docker.io/qdrant/qdrant@sha256:82ffd84c4e2fff9634e7d2ef1e48c17f397585e0f96e6d90362b95c89d8e6439
+      - name: Real static index and one interactive candidate path
+        run: .venv/bin/python -B scripts/cog_interactive_playground.py smoke --model-dir model

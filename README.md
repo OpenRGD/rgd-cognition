@@ -1,5 +1,20 @@
 # OpenRGD Cognition
 
+## COG-AI-01C.1 integration candidate
+
+The existing Foundation, opt-in RI UTC compatibility and grounded knowledge
+playground now share one installable wheel. This is a draft read-only local
+candidate, not a service, new identity authority or robot deployment.
+
+- `rgd-cognition status`: local status, no credentials or provider call.
+- `rgd-cognition profile --help`: existing Core-backed source inspection.
+- `rgd-cognition knowledge play --help`: reviewed static knowledge, optional
+  explicitly approved provider attempt, local identity/status interception.
+- `rgd-cognition knowledge smoke --help`: existing synthetic Qdrant qualification.
+
+See [C.1 scope and acceptance](docs/COG-AI-01C1-RUNTIME-KNOWLEDGE.md).
+The Foundation-only historical notes below still describe that isolated path.
+
 **COG-0.1 / 0.1.0a1 — consolidated candidate, non-normative, offline lab.**
 
 The reviewed candidate includes RGD context, C1 Attention, one opt-in Core-B Work
