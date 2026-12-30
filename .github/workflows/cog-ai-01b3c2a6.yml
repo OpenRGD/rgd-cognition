@@ -1,0 +1,77 @@
+name: COG-AI-01B.3C.2A.6 selective neural review
+on:
+  pull_request:
+    paths:
+      - 'scripts/cog_selective_intent.py'
+      - 'scripts/cog_local_intent_runner.py'
+      - '.github/workflows/cog-ai-01b3c2a6.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --only-binary=:all: -r requirements/cog-ai-01b2.txt
+      - name: Frozen validator, composer, runner and routing tests
+        run: |
+          .venv/bin/python -B scripts/cog_model_assisted_intent.py self-test
+          .venv/bin/python -B scripts/cog_independent_benchmark.py self-test
+          .venv/bin/python -B scripts/cog_semantic_composer.py self-test
+          .venv/bin/python -B scripts/cog_local_intent_runner.py self-test
+          .venv/bin/python -B -O scripts/cog_local_intent_runner.py self-test
+          .venv/bin/python -B scripts/cog_selective_intent.py self-test
+          .venv/bin/python -B -O scripts/cog_selective_intent.py self-test
+      - name: Stage Qwen3 exact pinned CPU artifacts
+        run: |
+          set -euo pipefail
+          umask 077
+          STAGE="$(mktemp -d /var/tmp/openrgd-intent.XXXXXX)"
+          echo "SELECT_STAGE=$STAGE" >> "$GITHUB_ENV"
+          .venv/bin/python -B scripts/cog_local_intent_runner.py stage --stage "$STAGE" --model-id qwen3-4b
+      - name: Development-only selective escalation
+        run: |
+          set -euo pipefail
+          umask 077
+          SHA="$(sha256sum "$SELECT_STAGE/stage-receipt.json" | cut -d ' ' -f 1)"
+          .venv/bin/python -B scripts/cog_local_intent_runner.py escalate-pilot --stage "$SELECT_STAGE" --model-id qwen3-4b --approve-stage-sha256 "$SHA"
+      - name: Summarize qualification (no admission)
+        if: ${{ !cancelled() }}
+        run: |
+          .venv/bin/python - <<'PY'
+          import json,os
+          from pathlib import Path
+          root=os.environ.get("SELECT_STAGE")
+          p=Path(root)/"escalation-report.json" if root else None
+          if not p or not p.is_file():
+              print(json.dumps({"status":"UNMEASURED_OR_INCOMPLETE","model_selected":None}))
+          else:
+              x=json.loads(p.read_bytes());e=x["evaluation"]
+              print(json.dumps({"status":x["status"],"screen":x["screen"],"resource_format_status":x["resource_format_status"],
+                  "route_counts":x["route_counts"],"routing_timing":x["routing_timing"],
+                  "measurement":{k:x["measurement"].get(k) for k in ("status","metrics","error_code")},
+                  "neural_fraction":e["neural_question_fraction"],"neural_raw":e["neural_raw"],
+                  "hypothesis_coverage":e["neural_hypothesis_coverage"],
+                  "lanes":{k:{"overall":v["overall"],"neural_subset":v["neural_subset"]} for k,v in e["lanes"].items()},
+                  "paired":{k:e[k] for k in ("selective_vs_grounded_only","selective_vs_lexical_unique","selective_vs_first_mention_control")},
+                  "model_selected":None,"independent_benchmark_opened":False},indent=2))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && env.SELECT_STAGE != ''
+        with:
+          name: selective-neural-development-evidence
+          path: |
+            ${{ env.SELECT_STAGE }}/stage-receipt.json
+            ${{ env.SELECT_STAGE }}/escalation-plan.json
+            ${{ env.SELECT_STAGE }}/routing-plan.json
+            ${{ env.SELECT_STAGE }}/escalation-report.json
+            ${{ env.SELECT_STAGE }}/inputs/escalate-review.json
+            ${{ env.SELECT_STAGE }}/results/escalate-review/
+          if-no-files-found: warn
+          retention-days: 7

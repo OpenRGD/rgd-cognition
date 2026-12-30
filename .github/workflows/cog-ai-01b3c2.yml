@@ -1,0 +1,47 @@
+name: COG-AI-01B.3C.2 local LLM runner
+on:
+  pull_request:
+    paths:
+      - 'scripts/cog_local_intent_runner.py'
+      - '.github/workflows/cog-ai-01b3c2.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --only-binary=:all: -r requirements/cog-ai-01b2.txt
+      - run: .venv/bin/python -B scripts/cog_independent_benchmark.py self-test
+      - run: .venv/bin/python -B scripts/cog_local_intent_runner.py self-test
+      - run: .venv/bin/python -B -O scripts/cog_local_intent_runner.py self-test
+      - name: Stage exact public runtime and model
+        run: |
+          set -euo pipefail
+          umask 077
+          STAGE="$(mktemp -d /var/tmp/openrgd-intent.XXXXXX)"
+          echo "COG_STAGE=$STAGE" >> "$GITHUB_ENV"
+          .venv/bin/python -B scripts/cog_local_intent_runner.py stage --stage "$STAGE"
+      - name: Actual constrained CPU inference
+        run: |
+          set -euo pipefail
+          umask 077
+          SHA="$(sha256sum "$COG_STAGE/stage-receipt.json" | cut -d ' ' -f 1)"
+          .venv/bin/python -B scripts/cog_local_intent_runner.py qualify --stage "$COG_STAGE" --approve-stage-sha256 "$SHA"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && env.COG_STAGE != ''
+        with:
+          name: local-intent-pilot-evidence
+          path: |
+            ${{ env.COG_STAGE }}/stage-receipt.json
+            ${{ env.COG_STAGE }}/qualification.json
+            ${{ env.COG_STAGE }}/inputs/pilot-v1.json
+            ${{ env.COG_STAGE }}/results/pilot-v1/
+          if-no-files-found: warn
+          retention-days: 7
