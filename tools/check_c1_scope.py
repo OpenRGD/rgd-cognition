@@ -14,6 +14,12 @@ WORKFLOW_CHANGES = {".github/workflows/" + n + ".yml" for n in (
 )}
 EDITED = {"README.md", "pyproject.toml", "src/rgd_cognition/__main__.py",
           "scripts/cog_interactive_playground.py"} | WORKFLOW_CHANGES
+# Pin the shared RC02A dispatcher and the whitespace-only documentation edits.
+RECONCILED = {
+    "docs/COG-AI-01B3C2A7-ROUTING-CONSOLIDATION.md": "e83ce0adcc2a117d7796773f1ebeb2924120483e",
+    "docs/COG-AI-01C-INTERACTIVE-GROUNDED-COGNITION.md": "d23f12f218751f925387a0f7263eaba3297f146f",
+    "tools/check_rc02a_scope.py": "f6e893ca8941296a8c6491b013f0f896b4bb2611",
+}
 ADDED = {"src/rgd_cognition/local_session.py", "docs/COG-AI-01C1-RUNTIME-KNOWLEDGE.md",
          "tools/check_c1_scope.py", "tools/check_c1_historical.py", "tools/cog_c1_lock.py",
          ".github/workflows/cog-ai-01c1.yml", "tests_c1/test_installed_session.py"}
@@ -57,7 +63,9 @@ def main():
     overlay(expected, tree(KNOWLEDGE), tree(ROOT), set())
     actual = tree("HEAD")
     historical = {p for p in expected if p.startswith(".github/workflows/cog-ai-") and p.endswith(".yml")}
-    allowed = EDITED | historical
+    if any(actual.get(p) != ("100644", oid) for p, oid in RECONCILED.items()):
+        raise SystemExit("C1_RECONCILIATION_BLOB_MISMATCH")
+    allowed = EDITED | historical | set(RECONCILED)
     changed = {p for p in expected if expected[p] != actual.get(p)}
     if set(expected) - set(actual) or set(actual) - set(expected) != ADDED or changed != allowed:
         raise SystemExit("CONVERGENCE_SCOPE_MISMATCH " + repr(sorted(changed ^ allowed)))

@@ -15,7 +15,7 @@ Verified Core #90 1d1dd2f4a8a3e9f28ada90943232cae03de122db source-projection v0.
 ## Fedora playground
 
 Use existing approved source and venv, new private session directory. Do not download or rebuild the index. On the exact candidate checkout:
-    
+
     python -B scripts/cog_interactive_playground.py play \
       --profile "$PROFILE" --corpus "$CORPUS" --receipt "$RECEIPT" \
       --approve-sha256 "$APPROVED_CORPUS_SHA" --model-dir "$MODEL" \
@@ -25,4 +25,4 @@ Default is zero provider calls. For explicit BYOK, run the same command with the
 
 ## Acceptance
 
-One integrated CI smoke: actual E5 and Qdrant on synthetic legacy projection; known static count, missing current observation, refused action, novel wording with one fabricated valid provider proposal, foreign-ID abstention. Check actual selected fact, explicit review marker, no provider calls on known routes and no action/readback/answer authority. No paid calls, no robot hardware, no independent set or new benchmark. Real Fedora session is next. 
+One integrated CI smoke: actual E5 and Qdrant on synthetic legacy projection; known static count, missing current observation, refused action, novel wording with one fabricated valid provider proposal, foreign-ID abstention. Check actual selected fact, explicit review marker, no provider calls on known routes and no action/readback/answer authority. No paid calls, no robot hardware, no independent set or new benchmark. Real Fedora session is next.
