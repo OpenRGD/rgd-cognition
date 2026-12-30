@@ -1,10 +1,6 @@
-name: COG-AI-01B.3C.2A.7R protocol revision
+name: COG-AI-01B.3C.2A.7R protocol revision (historical #42)
+# Frozen research; do not repeat it for the C.1 integration candidate.
 on:
-  pull_request:
-    paths:
-      - 'scripts/cog_benchmark_protocol_r1.py'
-      - 'docs/COG-AI-01B3C2A7R-*.md'
-      - '.github/workflows/cog-ai-01b3c2a7r.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,6 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: 6474e97213ff26da7106b4c878ba8556d8eb3103
           persist-credentials: false
       - run: |
           python3 -m venv .venv

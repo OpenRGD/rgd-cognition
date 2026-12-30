@@ -1,11 +1,6 @@
-name: COG-AI-01B.2 local embedding
+name: COG-AI-01B.2 local embedding (historical #42)
+# Frozen research; do not repeat it for the C.1 integration candidate.
 on:
-  pull_request:
-    paths:
-      - 'scripts/cog_local_knowledge.py'
-      - 'scripts/fetch_cog_e5_assets.sh'
-      - 'requirements/cog-ai-01b2.txt'
-      - '.github/workflows/cog-ai-01b2.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,6 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: 6474e97213ff26da7106b4c878ba8556d8eb3103
           persist-credentials: false
       - run: |
           python3 -m venv .venv

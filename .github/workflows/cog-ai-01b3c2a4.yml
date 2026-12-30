@@ -1,10 +1,6 @@
-name: COG-AI-01B.3C.2A.4 factorized composition
+name: COG-AI-01B.3C.2A.4 factorized composition (historical #42)
+# Frozen research; do not repeat it for the C.1 integration candidate.
 on:
-  pull_request:
-    paths:
-      - 'scripts/cog_semantic_composer.py'
-      - 'scripts/cog_local_intent_runner.py'
-      - '.github/workflows/cog-ai-01b3c2a4.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,6 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: 6474e97213ff26da7106b4c878ba8556d8eb3103
           persist-credentials: false
       - run: |
           python3 -m venv .venv
