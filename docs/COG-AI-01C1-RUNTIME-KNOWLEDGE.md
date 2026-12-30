@@ -65,3 +65,33 @@ acceptance builds and installs the new wheel outside the checkout and reuses
 the existing Qdrant smoke once, now including the same local/knowledge
 routing function as the CLI. This does not constitute a real provider call,
 a fresh independent benchmark or an active-profile attestation.
+
+### Offline handoff
+
+The Foundation target remains Ubuntu 22.04/Python 3.10; the Knowledge target
+includes the optional, separately distributed, pinned Core verifier
+(`rgd==0.1.1`, source commit `afe1a831b950a4e6560f0285a0103fc4eaa343b7`) and
+its transitive dependencies. The reference profile used for the installed
+status check is the existing Core reference source at
+`sha256:c049dc3fb91c19e668ef0d35b9b40d9052caf1a458b1a108d58b1896189dd5f9`, not Paky-01's identity or active profile.
+Core is built once from the already reviewed source, not downloaded by the
+running Cognition service. No change to Core pins or runtime code.
+
+Each CI artifact includes `requirements.lock`, `wheel-inventory.json`,
+the complete hash-locked runtime `wheelhouse/`, source commit/tree, build
+wheel hashes, installed distributions and local status. Knowledge additionally
+includes the Core source commit/tree, verified-profile status and Qdrant
+smoke receipt. Install the selected compatible target in its own virtualenv:
+`python -m pip install --no-index --find-links wheelhouse --require-hashes -r requirements.lock`.
+Do not mix with PERIPH or another environment. Model assets and Qdrant image
+are separately pinned by the existing knowledge source; not bundled into
+the Python closure. No credentials in artifacts.
+
+Script classification: `rgd-cognition` is the sole Cognition console
+entry point (on-demand CLI); `rgd_cognition.service_lab` and
+`rgd_cognition.worker_lab` remain historical synthetic lab modules, not
+startup services; the 14 AI Python modules retain historical import names
+and research entry points, not installation/activation commands. The
+optional Core distribution has its own existing `rgd` CLI, not an
+alternative Cognition installer. The seven bundled JSON schemas are
+unchanged. No service activation, live peer binding or authority is qualified.

@@ -39,8 +39,13 @@ def main():
                           requires_dist=meta.get_all("Requires-Dist", []))
     if "rgd-cognition" not in rows or rows.get("jsonschema",{}).get("version")!="4.26.0":
         raise SystemExit("ROOT_WHEEL_OR_JSONSCHEMA_PIN")
-    if target=="knowledge" and not {"onnxruntime","tokenizers","numpy","json5"} <= rows.keys():
-        raise SystemExit("KNOWLEDGE_CLOSURE")
+    if target=="knowledge":
+        expected = {"onnxruntime":"1.31.1", "tokenizers":"0.22.1",
+                    "numpy":"2.3.5", "json5":"0.12.1", "rgd":"0.1.1"}
+        if any(rows.get(name,{}).get("version")!=version for name,version in expected.items()):
+            raise SystemExit("KNOWLEDGE_OR_CORE_CLOSURE")
+    elif "rgd" in rows or {"onnxruntime","tokenizers","numpy","json5"} & rows.keys():
+        raise SystemExit("FOUNDATION_CLOSURE_SCOPE")
     out.mkdir(parents=True,exist_ok=True)
     lines = []
     for name,row in sorted(rows.items()):
@@ -51,6 +56,8 @@ def main():
         "target":target, "python":platform.python_version(), "implementation":platform.python_implementation(),
         "platform":platform.platform(), "architecture":platform.machine(),
         "libc":platform.libc_ver(), "admission":"CANDIDATE_ONLY",
+        "core_source_commit":"afe1a831b950a4e6560f0285a0103fc4eaa343b7" if target=="knowledge" else None,
+        "core_source_root":"sha256:c049dc3fb91c19e668ef0d35b9b40d9052caf1a458b1a108d58b1896189dd5f9" if target=="knowledge" else None,
         "wheels":[rows[k] for k in sorted(rows)]
     },sort_keys=True,indent=2)+"\n")
     print("C1_LOCK_CANDIDATE",target,len(rows))
