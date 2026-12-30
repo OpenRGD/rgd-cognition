@@ -55,9 +55,11 @@ jobs:
       - name: Preserve historical and new exact scope
         run: |
           python tools/check_m31b2_scope.py --end 15aad68016c31a98a253271d9ecd1014d240d100
-          python tools/check_release_scope.py
-          python tools/check_m31b2r_scope.py
+          python tools/check_c1_historical.py release
+          python tools/check_c1_historical.py recovery
   diagnostic-native:
+    # Expensive historical experiment; not a C.1 acceptance gate.
+    if: github.event_name == 'workflow_dispatch'
     name: native-short-session-comparison
     if: github.event_name == 'pull_request' && github.head_ref == 'feat/cog-m3-1b2r-evidence-recovery' && github.event.pull_request.head.repo.full_name == github.repository
     needs: conformance

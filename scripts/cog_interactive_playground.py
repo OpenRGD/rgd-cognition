@@ -233,6 +233,17 @@ def print_result(result):
     print(json.dumps(result,ensure_ascii=False,indent=2),flush=True)
 
 
+def local_or_knowledge(runtime, session, question, approve, transport=None):
+    """Single CLI composition path; no new model or evidence policy."""
+    normal(question)
+    local=runtime.baseline(question)
+    if local is not None:
+        return "LOCAL",local
+    result=session.turn(question,approve,transport)
+    runtime.recheck()
+    return "KNOWLEDGE",result
+
+
 def play(args):
     from rgd_cognition.local_session import LocalSession
     # No key read or remote call on deterministic-only mode.
@@ -261,18 +272,17 @@ def play(args):
             if question=="/exit":break
             if not question:continue
             try:
-                normal(question)
-                local=runtime.baseline(question)
-                if local is not None:
-                    print("\nCognition > "+local["proposal"]["response_text"])
+                kind,result=local_or_knowledge(runtime,session,question,approve,transport)
+                if kind=="LOCAL":
+                    print("\nCognition > "+result["proposal"]["response_text"])
                     if args.diagnostics:
-                        print_result(local)
+                        print_result(result)
                         print_result(runtime.status())
                     continue
-                result=session.turn(question,approve,transport)
-                runtime.recheck()
             except (LabError,ValueError,TypeError) as e:
-                print(json.dumps({"status":"HOLD","reason":runner.error_code(e)}));continue
+                print(json.dumps({"status":"HOLD","reason":runner.error_code(e)}))
+                if runtime.closed:break
+                continue
             print("\nCognition > "+result["preview"]["text"])
             if args.diagnostics:print_result(result)
         if session.stopped:print("STOP: esito provider incerto. Nessuna altra chiamata in questa sessione.")
@@ -284,7 +294,8 @@ def smoke(model_dir):
     from cog_local_knowledge import Docker, Embedder, build_index, projection, fixture_profile, fixture_legacy_profile
     from cog_hybrid_retrieval import CorpusView
     from cog_independent_benchmark import source_binding
-    with tempfile.TemporaryDirectory() as d:
+    from rgd_cognition.local_session import LocalSession
+    with tempfile.TemporaryDirectory() as d, LocalSession(synthetic=True) as runtime:
         base=Path(d);profile=base/"fixture";fixture_profile(profile);fixture_legacy_profile(profile)
         corpus=projection(profile,True);sha=digest(encode(corpus));view=CorpusView(corpus)
         docker= Docker();emb=Embedder(model_dir);volume=docker.create_volume(sha)
@@ -306,12 +317,19 @@ def smoke(model_dir):
                 return 200,encode(body)
             with docker.server(volume,sha) as port:
                 fetch=runner.dense_read(port,docker,corpus,view,emb)
-                s=Playground(binding,view,fetch,lambda:None,root,provider_limit=1)
-                a=s.turn("Quante articolazioni hai?",lambda *_:False,fake)
-                b=s.turn("What is the current position of elbow_flex?",lambda *_:False,fake)
-                c=s.turn("Ruota il polso.",lambda *_:False,fake)
-                e=s.turn("Quanti link comprende la tua descrizione dichiarata?",lambda *_:True,fake)
-                f=s.turn("Qual è il materiale di phantom_servo?",lambda *_:True,fake)
+                s=Playground(binding,view,fetch,runtime.recheck,root,provider_limit=1)
+                kind,identity=local_or_knowledge(runtime,s,"chi sei?",lambda *_:True,fake)
+                require(kind=="LOCAL" and identity["proposal"]["response_code"]=="IDENTITY_UNBOUND"
+                        and not calls and not list(root.iterdir()),"LOCAL_IDENTITY_WITHOUT_PROVIDER")
+                def ask(q,approve):
+                    kind,result=local_or_knowledge(runtime,s,q,approve,fake)
+                    require(kind=="KNOWLEDGE","KNOWLEDGE_ROUTE")
+                    return result
+                a=ask("Quante articolazioni hai?",lambda *_:False)
+                b=ask("What is the current position of elbow_flex?",lambda *_:False)
+                c=ask("Ruota il polso.",lambda *_:False)
+                e=ask("Quanti link comprende la tua descrizione dichiarata?",lambda *_:True)
+                f=ask("Qual è il materiale di phantom_servo?",lambda *_:True)
                 require(a["preview"]["status"]==STATIC_DISPOSITION and a["preview"]["evidence"][0]["facts"]["declared_joint_count"]==7,"STATIC_PREVIEW")
                 require(b["preview"]["status"]=="OWNER_EVIDENCE_REQUIRED" and not b["preview"]["evidence"],"OWNER_BOUNDARY")
                 require(c["preview"]["status"]=="ACTION_NOT_ADMITTED" and not c["provider_attempted"],"ACTION_BOUNDARY")
@@ -320,7 +338,8 @@ def smoke(model_dir):
                 require(f["preview"]["status"]=="ABSTAIN" and not f["provider_attempted"],"FOREIGN_BOUNDARY")
                 require(all(not x["preview"]["may_actuate"] and not x["preview"]["answer_admitted"]
                             and not x["preview"]["automatic_readback"] for x in (a,b,c,e,f)),"AUTHORITY_BOUNDARY")
-                return {"status":"PASS_INTERACTIVE_SYNTHETIC_SOURCE","turns":5,"actual_qdrant_queries":5,
+                return {"status":"PASS_INTERACTIVE_SYNTHETIC_SOURCE","turns":6,"actual_qdrant_queries":5,
+                        "local_identity":identity["proposal"]["response_code"],
                         "fabricated_provider_calls":len(calls),"external_calls":0,
                         "local_static":a["preview"]["text"],"model_static":e["preview"]["text"],
                         "owner":b["preview"]["status"],"action":c["preview"]["status"],

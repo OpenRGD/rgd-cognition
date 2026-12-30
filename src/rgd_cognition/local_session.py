@@ -19,7 +19,10 @@ def add_context_arguments(parser):
 
 class LocalSession:
     """Reuse the existing baseline and host. No provider, persistence or Work admission."""
-    def __init__(self, alias="local-session", profile_root=None, expected_root=None):
+    def __init__(self, alias="local-session", profile_root=None, expected_root=None, *, synthetic=False):
+        if type(synthetic) is not bool:
+            raise ValueError("INVALID_INPUT_ORIGIN")
+        self.synthetic = synthetic
         if (profile_root is None) != (expected_root is None):
             raise ValueError("CONTEXT_SOURCE_PAIR_REQUIRED")
         self.resolver = None
@@ -91,9 +94,11 @@ class LocalSession:
         # Real operator text is a local input, not a calibrated observation.
         event = {
             "schema_version": "cog_input_v0.1-candidate",
-            "event_id": uuid4().hex, "source_id": "local-operator-cli",
+            "event_id": uuid4().hex,
+            "source_id": "synthetic-cli-fixture" if self.synthetic else "local-operator-cli",
             "source_session_id": self.session_id, "local_alias": self.alias,
-            "kind": "USER_TEXT", "origin": "PHYSICAL", "epistemic_status": "DERIVED",
+            "kind": "USER_TEXT", "origin": "SYNTHETIC" if self.synthetic else "PHYSICAL",
+            "epistemic_status": "DERIVED",
             "evidence_level": "DECLARED_ONLY", "text": question,
             "source_refs": [], "source_clock_domain": None, "source_time": None,
             "ttl_ms": 60000, "privacy_scope": "EPHEMERAL_LOCAL",

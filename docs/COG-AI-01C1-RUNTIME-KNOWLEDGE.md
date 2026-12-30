@@ -53,3 +53,15 @@ inspection uses the existing independently pinned verifier where supplied.
 Source-integrity/active-profile limits, C.2, live Memory and Manager/Registry
 service admission remain separate. No previous benchmark acceptance is claimed
 for this integrated tree; no rerun of paid or independent model benchmarks.
+
+### Historical vs current CI
+
+The historic exact release/scope checks are run on the frozen #25/#41
+checkouts, not weakened to accept a different tree. The new C.1 scope check
+compares blob identities against the three parents. Required Foundation,
+Core/RI and runtime regression jobs remain applicable to the converged tree;
+expensive historical native/model experiments are manual. The C.1 hosted
+acceptance builds and installs the new wheel outside the checkout and reuses
+the existing Qdrant smoke once, now including the same local/knowledge
+routing function as the CLI. This does not constitute a real provider call,
+a fresh independent benchmark or an active-profile attestation.
