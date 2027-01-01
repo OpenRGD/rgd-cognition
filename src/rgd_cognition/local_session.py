@@ -6,6 +6,7 @@ from uuid import uuid4
 from .host import CognitiveHost
 from .rgd_context import RGDContextResolver
 from .rgd_host import RGDGroundedHost
+from .profile_awareness import Disclosure, report_for, topic_for
 
 
 def add_context_arguments(parser):
@@ -15,11 +16,18 @@ def add_context_arguments(parser):
                         help="explicit local profile source, not a verified active selection")
     parser.add_argument("--context-source-root",
                         help="expected sha256: root supplied independently by the operator")
+    parser.add_argument("--disclose-persona", action="store_true", help="local public persona fields, selected only")
+    parser.add_argument("--disclose-aspirations", action="store_true", help="local aspiration IDs, selected only")
+    parser.add_argument("--disclose-preferences", action="store_true", help="two bounded default Orchestra weights, selected only")
 
 
 class LocalSession:
     """Reuse the existing baseline and host. No provider, persistence or Work admission."""
-    def __init__(self, alias="local-session", profile_root=None, expected_root=None, *, synthetic=False):
+    def __init__(self, alias="local-session", profile_root=None, expected_root=None, *, synthetic=False,
+                 disclose_persona=False, disclose_aspirations=False, disclose_preferences=False):
+        disclosure = Disclosure(disclose_persona, disclose_aspirations, disclose_preferences)
+        if profile_root is None and any((disclosure.persona, disclosure.aspirations, disclosure.preferences)):
+            raise ValueError("DISCLOSURE_REQUIRES_PROFILE")
         if type(synthetic) is not bool:
             raise ValueError("INVALID_INPUT_ORIGIN")
         self.synthetic = synthetic
@@ -30,19 +38,26 @@ class LocalSession:
             self.host = CognitiveHost(local_alias=alias, budget_ms=1000)
         else:
             self.resolver = RGDContextResolver(
-                profile_root, local_alias=alias, expected_source_root=expected_root)
+                profile_root, local_alias=alias, expected_source_root=expected_root, disclosure=disclosure)
             view = self.resolver.refresh()
             if view["reference_status"] != "SOURCE_INTEGRITY_VERIFIED":
                 raise ValueError("CONTEXT_SOURCE_NOT_VERIFIED")
             self.host = RGDGroundedHost(self.resolver, budget_ms=1000)
         self.alias = alias
         self.revision = self.host.context["context_revision"]
+        awareness = self.resolver.read_awareness() if self.resolver is not None else None
+        if self.resolver is not None and awareness is None:
+            self.host.close()
+            raise ValueError("PROFILE_AWARENESS_UNAVAILABLE")
+        self.awareness_revision = awareness["knowledge_revision"] if awareness is not None else None
         self.session_id = uuid4().hex
         self.closed = False
 
     @classmethod
     def from_args(cls, args):
-        return cls(args.alias, args.context_profile_root, args.context_source_root)
+        return cls(args.alias, args.context_profile_root, args.context_source_root,
+                   disclose_persona=args.disclose_persona, disclose_aspirations=args.disclose_aspirations,
+                   disclose_preferences=args.disclose_preferences)
 
     def __enter__(self):
         return self
@@ -69,7 +84,29 @@ class LocalSession:
         if current["context_revision"] != self.revision:
             self.close()
             raise ValueError("CONTEXT_REVISION_CHANGED")
+        if self.resolver is not None:
+            awareness = self.resolver.read_awareness()
+            if awareness is None or awareness["knowledge_revision"] != self.awareness_revision:
+                self.close()
+                raise ValueError("PROFILE_AWARENESS_CHANGED")
         return current
+
+    def self_knowledge(self, topic="all", language="it"):
+        current = self.recheck()
+        awareness = self.resolver.read_awareness() if self.resolver is not None else None
+        if self.resolver is not None and awareness is None:
+            self.close()
+            raise ValueError("PROFILE_AWARENESS_UNAVAILABLE")
+        result = report_for(current, awareness, topic, language)
+        self.recheck()
+        return result
+
+    def profile_question(self, question, language="it"):
+        topic = topic_for(question)
+        # Preserve the accepted C.1 unbound identity and legacy-body route.
+        if topic is None or (self.resolver is None and topic in ("identity", "body")):
+            return None
+        return self.self_knowledge(topic, language)
 
     def status(self):
         current = self.recheck()

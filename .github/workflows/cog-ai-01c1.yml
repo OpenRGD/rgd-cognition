@@ -35,6 +35,13 @@ jobs:
           ref: afe1a831b950a4e6560f0285a0103fc4eaa343b7
           path: .upstream/core
           persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        if: matrix.target == 'knowledge'
+        with:
+          repository: OpenRGD/rgd-profile
+          ref: 05bdb70b246905899d3d60fc09e08d8645a66a0a
+          path: .upstream/profile
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: ${{ matrix.python }}
@@ -95,6 +102,22 @@ jobs:
           print("C1_INSTALLED_CORE_CONTEXT_PASS")
           print(json.dumps(status, sort_keys=True))
           PY
+      - name: C.2 real Profile export and installed local awareness
+        if: matrix.target == 'knowledge'
+        run: |
+          set -o pipefail
+          test "$(git -C .upstream/profile rev-parse HEAD)" = 05bdb70b246905899d3d60fc09e08d8645a66a0a
+          python -m venv "$RUNNER_TEMP/c2-author"
+          AUTHOR="$RUNNER_TEMP/c2-author/bin/python"
+          "$AUTHOR" -m pip install --no-index --find-links "$RUNNER_TEMP/c1-report/wheelhouse" --require-hashes -r "$RUNNER_TEMP/c1-report/requirements.lock"
+          "$AUTHOR" -m pip install --no-index --find-links "$RUNNER_TEMP/c1-build" setuptools==80.9.0 wheel==0.45.1
+          # Actual authoring adapter requires reviewed VCS installation metadata.
+          "$AUTHOR" -m pip install --no-deps --no-build-isolation --force-reinstall "rgd @ git+https://github.com/OpenRGD/openrgd.git@2647c38320b3085a932a0c1eab3d9b1b3aa46e24"
+          "$AUTHOR" -m pip install --no-index --no-deps --no-build-isolation .upstream/profile
+          env -u PYTHONPATH -u OPENAI_API_KEY "$AUTHOR" -I tools/c2_profile_export_fixture.py "$RUNNER_TEMP/c2-export"
+          cd "$RUNNER_TEMP"
+          env -u PYTHONPATH -u OPENAI_API_KEY C2_EXPORT_ROOT="$RUNNER_TEMP/c2-export" C2_CORE_CHECKOUT="$C1_CHECKOUT/.upstream/core" \
+            "$RUNNER_TEMP/c1-env/bin/python" -I -m unittest discover -s "$C1_CHECKOUT/tests_c2" -v 2>&1 | tee "$RUNNER_TEMP/c1-report/c2-profile-acceptance.log"
       - name: Stage reviewed model and Qdrant image
         if: matrix.target == 'knowledge'
         run: |
