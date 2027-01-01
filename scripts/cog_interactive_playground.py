@@ -236,6 +236,9 @@ def print_result(result):
 def local_or_knowledge(runtime, session, question, approve, transport=None):
     """Single CLI composition path; no new model or evidence policy."""
     normal(question)
+    profile=runtime.profile_question(question,session.language)
+    if profile is not None:
+        return "PROFILE",profile
     local=runtime.baseline(question)
     if local is not None:
         return "LOCAL",local
@@ -248,6 +251,8 @@ def play(args):
     from rgd_cognition.local_session import LocalSession
     # No key read or remote call on deterministic-only mode.
     key=None
+    # C.2 local disclosure has no provider egress; keep C.1's unbound BYOK path.
+    require(not (args.context_profile_root is not None and args.allow_astra),"PROFILE_AWARENESS_LOCAL_ONLY")
     if args.allow_astra:
         key=os.environ.get("OPENAI_API_KEY")
         require(type(key) is str and bool(key) and all(33<=ord(c)<=126 for c in key),"API_KEY_UNAVAILABLE")
@@ -266,6 +271,8 @@ def play(args):
                            args.max_astra_calls if args.allow_astra else 0)
         print("Cognition Playground — dichiarazioni statiche, nessuna azione, nessuna osservazione live.")
         print("Scrivi /exit per terminare. Ogni domanda è indipendente; le anteprime non sono risposte ammesse.")
+        if runtime.resolver is not None:
+            print("Profilo fornito verificato nei contenuti; corpus statico separato, non associato alla sua identità. Provider disabilitato.")
         while not session.stopped:
             try:question=input("\nTu > ").strip()
             except (EOFError,KeyboardInterrupt):break
@@ -273,6 +280,10 @@ def play(args):
             if not question:continue
             try:
                 kind,result=local_or_knowledge(runtime,session,question,approve,transport)
+                if kind=="PROFILE":
+                    print("\nCognition > "+result["text"])
+                    if args.diagnostics:print_result(result)
+                    continue
                 if kind=="LOCAL":
                     print("\nCognition > "+result["proposal"]["response_text"])
                     if args.diagnostics:
@@ -283,7 +294,8 @@ def play(args):
                 print(json.dumps({"status":"HOLD","reason":runner.error_code(e)}))
                 if runtime.closed:break
                 continue
-            print("\nCognition > "+result["preview"]["text"])
+            prefix="[Corpus statico separato] " if runtime.resolver is not None else ""
+            print("\nCognition > "+prefix+result["preview"]["text"])
             if args.diagnostics:print_result(result)
         if session.stopped:print("STOP: esito provider incerto. Nessuna altra chiamata in questa sessione.")
     print("Sessione locale: "+str(root))

@@ -19,6 +19,7 @@ from typing import Callable
 from jsonschema import Draft202012Validator
 
 from .contracts import ContractError, encode, local_digest
+from .profile_awareness import Disclosure, project_selected
 
 CORE_COMMIT = "afe1a831b950a4e6560f0285a0103fc4eaa343b7"
 # Code compatibility fingerprints, not signatures or a complete supply-chain proof.
@@ -189,7 +190,7 @@ def _declared_projection(snapshot, grounding: dict, manifest: dict) -> dict:
     }
 
 
-def _load_projection(spec: Path, expected_root: str) -> dict:
+def _load_projection(spec: Path, expected_root: str, *, disclosure: Disclosure | None = None):
     canonical, profile, utils = _core_api()
     captured = _capture(spec)
     # Validate an isolated byte snapshot. Never repair or modify the input tree.
@@ -216,9 +217,10 @@ def _load_projection(spec: Path, expected_root: str) -> dict:
             raise ProfileContextError("RGD_UNEXPECTED_AUTHORITY")
         manifest = _strict_jsonc(staged / "manifest.jsonc", utils)
         projection = _declared_projection(snapshot, grounding, manifest)
+        awareness = None if disclosure is None else project_selected(snapshot, captured, projection, disclosure)
     if _capture(spec) != captured:
         raise ProfileContextError("RGD_SOURCE_CHANGED")
-    return projection
+    return projection if disclosure is None else (projection, awareness)
 
 
 class RGDContextResolver:
@@ -230,7 +232,12 @@ class RGDContextResolver:
     """
     def __init__(self, profile_root: str | Path, *, local_alias: str,
                  expected_source_root: str, ttl_ms: int = 60000,
-                 binding_status: str = "UNBOUND", clock: Callable[[], int] = monotonic_ns):
+                 binding_status: str = "UNBOUND", clock: Callable[[], int] = monotonic_ns,
+                 disclosure: Disclosure | None = None):
+        if disclosure is not None and not isinstance(disclosure, Disclosure):
+            raise ValueError("INVALID_LOCAL_DISCLOSURE")
+        self._disclosure = disclosure
+        self._awareness = None
         if not isinstance(local_alias, str) or not TOKEN.fullmatch(local_alias):
             raise ValueError("INVALID_LOCAL_ALIAS")
         if not isinstance(expected_source_root, str) or not DIGEST.fullmatch(expected_source_root):
@@ -261,14 +268,18 @@ class RGDContextResolver:
             raise ValueError("INVALID_REASON_CODE")
         self._projection = None
         self._loaded_ns = None
+        self._awareness = None
         self._status, self._reason = "STALE", reason
 
     def refresh(self) -> dict:
-        self._projection, self._loaded_ns = None, None
+        self._projection, self._loaded_ns, self._awareness = None, None, None
         self._status, self._reason = "INVALID", "RGD_PROFILE_INVALID"
         try:
             self._now()
-            projection = _load_projection(self._spec, self._expected)
+            if self._disclosure is None:
+                projection = _load_projection(self._spec, self._expected)
+            else:
+                projection, self._awareness = _load_projection(self._spec, self._expected, disclosure=self._disclosure)
             loaded = self._now()
             self._projection, self._loaded_ns = projection, loaded
             self._status, self._reason = "SOURCE_INTEGRITY_VERIFIED", None
@@ -282,8 +293,18 @@ class RGDContextResolver:
         except Exception:
             # Redact parser, filesystem and dependency exception text.
             self._status, self._reason = "INVALID", "RGD_PROFILE_INVALID"
-        self._projection, self._loaded_ns = None, None
+        self._projection, self._loaded_ns, self._awareness = None, None, None
         return self._view()
+
+    def read_awareness(self) -> dict | None:
+        """Local-only companion; leave the closed v0.2 slice unchanged."""
+        view = self.read()
+        if view["reference_status"] != "SOURCE_INTEGRITY_VERIFIED" or self._awareness is None:
+            return None
+        result = {"context_revision": view["context_revision"], "source_root": view["source_root"],
+                  "sections": deepcopy(self._awareness)}
+        result["knowledge_revision"] = local_digest(result)
+        return result
 
     def read(self) -> dict:
         now = self._now()

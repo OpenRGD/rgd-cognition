@@ -1,5 +1,15 @@
 # OpenRGD Cognition
 
+## COG-AI-01C.2 profile awareness candidate
+
+`rgd-cognition self-knowledge --help` reads an explicitly supplied, independently
+pinned source through the existing Core-backed resolver. The selected-module
+projection is local, read-only and separate from the closed context slice.
+Persona and aspiration IDs require explicit local disclosure and kernel selection.
+The two RGD Profile default Orchestra weights are optional soft declarations.
+The interactive CLI uses this same projection before knowledge retrieval.
+See [C.2 ownership and acceptance](docs/COG-AI-01C2-PROFILE-AWARENESS.md).
+
 ## COG-AI-01C.1 integration candidate
 
 The existing Foundation, opt-in RI UTC compatibility and grounded knowledge

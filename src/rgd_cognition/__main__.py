@@ -6,6 +6,7 @@ import sys
 from . import __version__
 from .demo import run_replay
 from .local_session import LocalSession, add_context_arguments
+from .profile_awareness import TOPICS
 
 
 def main(argv=None) -> int:
@@ -26,7 +27,21 @@ def main(argv=None) -> int:
     add_context_arguments(status)
     sub.add_parser("knowledge", help="existing reviewed static knowledge playground")
     sub.add_parser("profile", help="existing Core-backed local source inspection")
+    self_view = sub.add_parser("self-knowledge", help="local profile declarations and limits")
+    add_context_arguments(self_view)
+    self_view.add_argument("--topic", choices=TOPICS, default="all")
+    self_view.add_argument("--language", choices=("it", "en"), default="it")
+    self_view.add_argument("--json", action="store_true", help="local evidence and source commitments")
     args = parser.parse_args(argsv)
+    if args.command == "self-knowledge":
+        try:
+            with LocalSession.from_args(args) as runtime:
+                result = runtime.self_knowledge(args.topic, args.language)
+                print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else result["text"])
+            return 0
+        except ValueError:
+            print(json.dumps({"status": "HOLD", "reason": "LOCAL_PROFILE_UNAVAILABLE"}))
+            return 2
     if args.command == "status":
         try:
             with LocalSession.from_args(args) as runtime:
