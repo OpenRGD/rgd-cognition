@@ -42,6 +42,13 @@ jobs:
           ref: 05bdb70b246905899d3d60fc09e08d8645a66a0a
           path: .upstream/profile
           persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        if: matrix.target == 'knowledge'
+        with:
+          repository: OpenRGD/rgd-reality-ingress
+          ref: ade0cbdc41406b93256ed5771d5feef5e6eeae4e
+          path: .upstream/ri-c4
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: ${{ matrix.python }}
@@ -125,6 +132,19 @@ jobs:
           set -o pipefail
           env -u PYTHONPATH -u OPENAI_API_KEY C2_EXPORT_ROOT="$RUNNER_TEMP/c2-export" \
             "$RUNNER_TEMP/c1-env/bin/python" -I -m unittest discover -s "$C1_CHECKOUT/tests_c3" -v 2>&1 | tee "$RUNNER_TEMP/c1-report/c3-conversation-acceptance.log"
+      - name: C.4 installed conversation with actual owner-local RI reader
+        if: matrix.target == 'knowledge'
+        run: |
+          set -o pipefail
+          test "$(git -C .upstream/ri-c4 rev-parse HEAD)" = ade0cbdc41406b93256ed5771d5feef5e6eeae4e
+          python -m venv "$RUNNER_TEMP/c4-owner"
+          OWNER="$RUNNER_TEMP/c4-owner/bin/python"
+          "$OWNER" -m pip install --no-index --find-links "$RUNNER_TEMP/c1-report/wheelhouse" --require-hashes -r "$RUNNER_TEMP/c1-report/requirements.lock"
+          "$OWNER" -m pip install --no-index --find-links "$RUNNER_TEMP/c1-build" setuptools==80.9.0 wheel==0.45.1
+          "$OWNER" -m pip install --no-index --no-deps --no-build-isolation .upstream/ri-c4
+          cd "$RUNNER_TEMP"
+          env -u PYTHONPATH -u OPENAI_API_KEY C2_EXPORT_ROOT="$RUNNER_TEMP/c2-export" RI_C4_CHECKOUT="$C1_CHECKOUT/.upstream/ri-c4" \
+            "$OWNER" -I -m unittest discover -s "$C1_CHECKOUT/tests_c4" -v 2>&1 | tee "$RUNNER_TEMP/c1-report/c4-owner-context-acceptance.log"
       - name: Stage reviewed model and Qdrant image
         if: matrix.target == 'knowledge'
         run: |

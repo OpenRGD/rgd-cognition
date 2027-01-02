@@ -1,5 +1,13 @@
 # OpenRGD Cognition
 
+## COG-AI-01C.4 connected context candidate
+
+The existing conversation can report which owner context is connected, and a
+trusted local host can provision the existing RI metadata reader and reference
+consumer for one explicit observation-reference query. Default operation has
+no owner connections. No owner grant, sensor, payload, transport or History
+store is opened by the CLI. [Scope and owner gates](docs/COG-AI-01C4-CONNECTED-CONTEXT.md).
+
 ## COG-AI-01C.3 conversation candidate
 
 `rgd-cognition converse --context-profile-root /approved/source --context-source-root sha256:REVIEWED_ROOT`
