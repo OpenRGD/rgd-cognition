@@ -49,6 +49,41 @@ jobs:
           ref: ade0cbdc41406b93256ed5771d5feef5e6eeae4e
           path: .upstream/ri-c4
           persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        if: matrix.target == 'knowledge'
+        with:
+          repository: OpenRGD/openrgd
+          ref: cff87aea05eaa12820718d0a57126aff20ded5f3
+          path: .upstream/active-c42
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        if: matrix.target == 'knowledge'
+        with:
+          repository: OpenRGD/rgd-module-manager
+          ref: 7c2fc97b4a2775cf36ce710da82c49f15b5be5c0
+          path: .upstream/manager-c42
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        if: matrix.target == 'knowledge'
+        with:
+          repository: OpenRGD/openrgd
+          ref: b06d556291883006d530590a12663059c510184e
+          path: .upstream/manager-core-c42
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        if: matrix.target == 'knowledge'
+        with:
+          repository: OpenRGD/rgd-modules
+          ref: 0268b3748042d04fd3561553616388368881e04a
+          path: .upstream/manager-legacy-c42
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        if: matrix.target == 'knowledge'
+        with:
+          repository: OpenRGD/rgd-modules
+          ref: 5cc9c83b5b496b570124407df4a16655348eb5c6
+          path: .upstream/manager-preview-c42
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: ${{ matrix.python }}
@@ -145,6 +180,29 @@ jobs:
           cd "$RUNNER_TEMP"
           env -u PYTHONPATH -u OPENAI_API_KEY C2_EXPORT_ROOT="$RUNNER_TEMP/c2-export" RI_C4_CHECKOUT="$C1_CHECKOUT/.upstream/ri-c4" \
             "$OWNER" -I -m unittest discover -s "$C1_CHECKOUT/tests_c4" -v 2>&1 | tee "$RUNNER_TEMP/c1-report/c4-owner-context-acceptance.log"
+      - name: C.4.2 existing Core selection and Manager passive owner review
+        if: matrix.target == 'knowledge'
+        run: |
+          set -o pipefail
+          test "$(git -C .upstream/active-c42 rev-parse HEAD)" = cff87aea05eaa12820718d0a57126aff20ded5f3
+          test "$(git -C .upstream/manager-c42 rev-parse HEAD)" = 7c2fc97b4a2775cf36ce710da82c49f15b5be5c0
+          test "$(git -C .upstream/manager-core-c42 rev-parse HEAD)" = b06d556291883006d530590a12663059c510184e
+          test "$(git -C .upstream/manager-legacy-c42 rev-parse HEAD)" = 0268b3748042d04fd3561553616388368881e04a
+          test "$(git -C .upstream/manager-preview-c42 rev-parse HEAD)" = 5cc9c83b5b496b570124407df4a16655348eb5c6
+          python -m venv "$RUNNER_TEMP/c42-manager"
+          MANAGER_PY="$RUNNER_TEMP/c42-manager/bin/python"
+          "$MANAGER_PY" -m pip install jsonschema==4.23.0 packaging==25.0
+          "$MANAGER_PY" -m pip check
+          core="$C1_CHECKOUT/.upstream/manager-core-c42/contracts"
+          manager="$C1_CHECKOUT/.upstream/manager-c42"
+          legacy="$C1_CHECKOUT/.upstream/manager-legacy-c42"
+          preview="$C1_CHECKOUT/.upstream/manager-preview-c42"
+          paths="$manager/src:$legacy:$preview:$preview/tests:$manager/tests:$core/module-publication/v0.1.0:$core/release-ledger/v0.1.0:$core/release-admission/v0.1.0:$core/module-planning/v0.1.0:$core/manager-service/v0.1.0:$core/publication-trust/v0.1.0:$core/build-provenance/v0.1.0"
+          cd "$RUNNER_TEMP"
+          env -u PYTHONPATH -u OPENAI_API_KEY C2_EXPORT_ROOT="$RUNNER_TEMP/c2-export" \
+            C42_CORE_CHECKOUT="$C1_CHECKOUT/.upstream/active-c42" C42_MANAGER_PY="$MANAGER_PY" \
+            C42_MANAGER_PATH="$paths" C42_MANAGER_FIXTURE="$C1_CHECKOUT/tools/c42_manager_fixture.py" \
+            "$RUNNER_TEMP/c1-env/bin/python" -I -m unittest discover -s "$C1_CHECKOUT/tests_c42" -v 2>&1 | tee "$RUNNER_TEMP/c1-report/c42-owner-state-acceptance.log"
       - name: Stage reviewed model and Qdrant image
         if: matrix.target == 'knowledge'
         run: |

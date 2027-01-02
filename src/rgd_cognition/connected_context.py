@@ -10,6 +10,7 @@ import re
 
 from .contracts import decode, local_digest
 from .ri_observation_ref import RIReferenceConsumer
+from .owner_context import ActiveProfileReview, ModuleStatusReview
 
 
 QUESTIONS = {
@@ -25,6 +26,12 @@ QUESTIONS = {
     "is your profile active": "active_profile",
     "quali moduli sono installati": "manager",
     "which modules are installed": "manager",
+    "quali moduli sono in esecuzione": "manager",
+    "which modules are running": "manager",
+    "quali moduli sono disponibili": "manager",
+    "which modules are available": "manager",
+    "quali operazioni sono autorizzate": "manager",
+    "which operations are authorized": "manager",
     "hai un tempo qualificato": "time",
     "do you have qualified time": "time",
     "conosci la tua postura attuale": "proprioception",
@@ -103,10 +110,35 @@ class RIMetadataView:
 
 class ConnectedContext:
     """Local query companion, not an availability or identity authority."""
-    def __init__(self, runtime, *, ri=None):
+    def __init__(self, runtime, *, ri=None, active_profile=None, manager=None):
         if ri is not None and not isinstance(ri, RIMetadataView):
             raise ValueError("INVALID_RI_METADATA_VIEW")
+        if (active_profile is not None and (not isinstance(active_profile, ActiveProfileReview)
+                                           or active_profile.runtime is not runtime)
+                or manager is not None and not isinstance(manager, ModuleStatusReview)
+                or (active_profile is not None or manager is not None) and runtime.synthetic is not True):
+            raise ValueError("OWNER_CONTEXT_REVIEW_CONFIGURATION")
         self.runtime, self._ri = runtime, ri
+        self._active, self._manager = active_profile, manager
+
+    def begin_turn(self):
+        if self._active is not None:
+            self._active.begin()
+
+    def finish_turn(self):
+        if self._active is not None:
+            self._active.finish()
+
+    def abort_turn(self):
+        if self._active is not None:
+            self._active.close()
+            if self._manager is not None:
+                self._manager.close()
+
+    def close(self):
+        self.abort_turn()
+        if self._manager is not None:
+            self._manager.close()
 
     def question(self, key, language):
         topic = QUESTIONS.get(key)
@@ -119,9 +151,12 @@ class ConnectedContext:
         sections = {}
         if topic == "connections":
             sections = {
-                "core": {"state": "SUPPLIED_PROFILE_ONLY" if before["reference_status"] == "SOURCE_INTEGRITY_VERIFIED"
+                "core": {"state": "OWNER_LOCAL_READER_CONFIGURED" if self._active is not None
+                         else "SUPPLIED_PROFILE_ONLY" if before["reference_status"] == "SOURCE_INTEGRITY_VERIFIED"
                          else "NOT_CONNECTED"},
-                "manager": {"state": "NOT_CONNECTED"},
+                "manager": {"state": ("OWNER_LOCAL_READER_WITHDRAWN" if self._manager.withdrawn
+                                      else "OWNER_LOCAL_READER_CONFIGURED") if self._manager is not None
+                            else "NOT_CONNECTED"},
                 "chronograf": {"state": "NOT_CONNECTED"},
                 "reality_ingress": {"state": "OWNER_LOCAL_READER_CONFIGURED" if self._ri is not None
                                     else "NOT_CONNECTED"},
@@ -129,10 +164,18 @@ class ConnectedContext:
                 "memory": {"state": "NOT_CONNECTED"},
                 "evolution": {"state": "NOT_CONNECTED"},
             }
-            text = ("Posso consultare il profilo RGD fornito." if sections["core"]["state"] == "SUPPLIED_PROFILE_ONLY"
+            text = ("Posso consultare il profilo RGD fornito." if before["reference_status"] == "SOURCE_INTEGRITY_VERIFIED"
                     else "Non ho un profilo RGD fornito e verificato.") if it else (
-                    "I can consult the supplied RGD profile." if sections["core"]["state"] == "SUPPLIED_PROFILE_ONLY"
+                    "I can consult the supplied RGD profile." if before["reference_status"] == "SOURCE_INTEGRITY_VERIFIED"
                     else "No supplied, integrity-verified profile is available.")
+            if self._active is not None:
+                text += (" Reader Core configurato per la revisione locale di prova."
+                         if it else " Core reader configured for isolated review.")
+            if self._manager is not None:
+                text += ((" Lettura Manager ritirata; serve un nuovo collegamento esplicito." if self._manager.withdrawn
+                          else " Lettura passiva Manager configurata per un modulo selezionato.") if it else
+                         (" Manager read withdrawn; explicit new binding required." if self._manager.withdrawn
+                          else " Passive Manager read configured for one selected module."))
             if self._ri is not None:
                 text += (" È configurata una lettura locale RI su richiesta; la disponibilità non è attestata."
                          if it else " An explicit local RI read is configured; availability is not attested.")
@@ -154,6 +197,29 @@ class ConnectedContext:
             else:
                 text = ("Non dispongo di un riferimento di osservazione consultabile in questa richiesta."
                         if it else "No observation reference is available for this request.")
+        elif topic == "active_profile" and self._active is not None:
+            sections["core"] = self._active.report()
+            generation = sections["core"]["selection_generation"]
+            text = (f"Il reader candidato Core conferma la revisione selezionata nella sessione locale di prova, "
+                    f"generazione {generation}. Non attesta l'identità fisica o una selezione live."
+                    if it else f"The Core candidate reader matches the selected revision in this local review session, "
+                    f"generation {generation}. It does not attest physical identity or live selection.")
+        elif topic == "manager" and self._manager is not None:
+            info = self._manager.read()
+            sections["manager"] = info
+            if info["state"] == "OWNER_LOCAL_STATUS":
+                key_text = info["module_id"] + "@" + info["module_version"]
+                text = (f"Per il modulo selezionato {key_text}, Manager riporta "
+                        f"installazione={info['installation']}, integrità={info['integrity']}, "
+                        f"attivazione={info['activation']}, esecuzione={info['execution']}. "
+                        "Ricevuta, disponibilità e autorizzazione operative non attestate."
+                        if it else f"For selected module {key_text}, Manager reports "
+                        f"installation={info['installation']}, integrity={info['integrity']}, "
+                        f"activation={info['activation']}, execution={info['execution']}. "
+                        "Operational receipt, availability and authorization are not attested.")
+            else:
+                text = ("Lettura Manager ritirata. Serve un nuovo collegamento esplicito del proprietario."
+                        if it else "Manager read withdrawn. A new explicit owner binding is required.")
         else:
             owner, italian, english = {
                 "active_profile": ("core", "Il profilo fornito non attesta la revisione attiva del robot.",

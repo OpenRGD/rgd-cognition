@@ -212,6 +212,7 @@ class Conversation:
     def close(self):
         self.reset()
         self.closed = True
+        self.connected.close()
 
     def _now(self):
         now = self.clock()
@@ -259,9 +260,15 @@ class Conversation:
         if self.closed:
             raise ValueError("CONVERSATION_CLOSED")
         try:
-            return self._turn(question)
+            self.connected.begin_turn()
+            result = self._turn(question)
+            self.connected.finish_turn()
+            return result
         except Exception:
             self.reset()
+            self.connected.abort_turn()
+            if self.runtime.closed:
+                self.close()
             raise
 
     def _turn(self, question):
