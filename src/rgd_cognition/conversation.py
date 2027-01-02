@@ -15,6 +15,7 @@ import unicodedata
 
 from .contracts import local_digest
 from .profile_awareness import TOPICS
+from .connected_context import ConnectedContext
 
 
 TTL_NS = 120_000_000_000
@@ -188,12 +189,16 @@ class Conversation:
     transport may be offered. Profile-only conversation uses LocalSession.
     """
     def __init__(self, runtime, language="it", *, route=None, binding=None,
-                 source_check=None, clock=monotonic_ns):
+                 source_check=None, clock=monotonic_ns, connected=None):
         if language not in ("it", "en"):
             raise ValueError("INVALID_LANGUAGE")
         if (route is None) != (binding is None) or (route is None) != (source_check is None):
             raise ValueError("CONVERSATION_SOURCE_PAIR")
         self.runtime, self.language = runtime, language
+        if connected is not None and (not isinstance(connected, ConnectedContext)
+                                      or connected.runtime is not runtime):
+            raise ValueError("CONVERSATION_CONNECTED_CONTEXT")
+        self.connected = connected if connected is not None else ConnectedContext(runtime)
         self.route, self.binding, self.source_check = route, deepcopy(binding), source_check
         self.clock = clock
         self._last_ns = -1
@@ -299,7 +304,11 @@ class Conversation:
             # An unresolved reference must not become an independent model query.
             resolution, route, text = "CLARIFICATION", "CLARIFICATION", self._clarify()
         else:
-            route, result = self._direct(question, True)
+            result = self.connected.question(key, self.language)
+            if result is not None:
+                route = "CONNECTED"
+            else:
+                route, result = self._direct(question, True)
 
         # A non-grounded turn cannot silently leave an old referent in scope.
         if not keep_focus:
@@ -328,6 +337,15 @@ class Conversation:
                 source_refs = tuple((s["path"], s["source_sha256"]) for s in result["sections"].values()
                                     if s["state"] == "DISCLOSED")
                 new_source = "PROFILE"
+        elif route == "CONNECTED":
+            if (result["context_revision"] != current["context_revision"]
+                    or result["knowledge_revision"] != self.runtime.awareness_revision
+                    or result["provider_attempted"] is not False):
+                raise ValueError("CONVERSATION_CONNECTED_REVISION")
+            text = result["text"]
+            source_kind = "CONNECTED_CONTEXT"
+            evidence_hash = result["report_sha256"]
+            # No focus: no reuse of prior owner access or egress.
         elif route == "LOCAL":
             text = result["proposal"]["response_text"]
             evidence_hash = result["proposal"]["proposal_id"]
