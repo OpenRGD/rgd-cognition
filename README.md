@@ -1,5 +1,15 @@
 # OpenRGD Cognition
 
+## COG-AI-01C.4.2 owner-state review candidate
+
+The existing Conversation can be fenced by the reviewed Core ActiveReader and
+consult one exact module through the existing passive Manager lifecycle status.
+These optional trusted-host bindings are restricted to a synthetic review
+session. Owner generation changes discard the turn and close that session;
+Manager loss withdraws the binding. Neither constitutes live selection,
+endpoint availability or an operation grant. The normal CLI remains unchanged.
+[Scope and acceptance](docs/COG-AI-01C4.2-ACTIVE-PROFILE-MODULE-STATE.md).
+
 ## COG-AI-01C.4 connected context candidate
 
 The existing conversation can report which owner context is connected, and a
