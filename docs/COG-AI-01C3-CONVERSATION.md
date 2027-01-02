@@ -22,7 +22,8 @@ for their original custody purpose; no new transcript file or durable recall.
 The conversation adapter recognizes bounded IT/EN follow-up references, not
 general pronoun resolution. A profile follow-up selects an existing C.2 topic;
 a corpus follow-up substitutes only the previously selected typed referent in
-an exact supported question and reruns the same resolver. A generated follow-up
+an exact supported question and reruns the same resolver. The prior focus must
+still be fresh at publication; cross-source references are rejected. A generated follow-up
 never goes to a provider. Unknown references request clarification. A
 provenance question rechecks the source and reports the previous receipt and
 selected source hashes. A compact outer reply binds the current question,

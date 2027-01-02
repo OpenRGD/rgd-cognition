@@ -357,7 +357,7 @@ def smoke(model_dir):
                 require(ambiguous["resolution"]=="CLARIFICATION" and len(calls)==before,
                         "C3_OWNER_TURN_CLEARS_FOCUS")
                 dialogue.close()
-                return {"status":"PASS_INTERACTIVE_SYNTHETIC_SOURCE","turns":6,"actual_qdrant_queries":9,
+                return {"status":"PASS_INTERACTIVE_SYNTHETIC_SOURCE","turns":12,"actual_qdrant_queries":9,
                         "c3_conversation_turns":6,"c3_contextual_queries":2,"c3_extra_external_calls":0,
                         "local_identity":identity["proposal"]["response_code"],
                         "fabricated_provider_calls":len(calls),"external_calls":0,

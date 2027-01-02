@@ -41,6 +41,8 @@ BODY_FOLLOWUPS = {
     "e quelli fissi": "Quanti giunti fissi sono dichiarati?",
     "and the fixed ones": "How many fixed joints are declared?",
 }
+# C.2 has explicit nominal record counts, not fixed/movable topology.
+PROFILE_BODY_FOLLOWUPS = set(BODY_FOLLOWUPS) - {"e quelli fissi", "and the fixed ones"}
 JOINT_FOLLOWUPS = {
     "e il suo tipo": "Qual è il tipo di giunto di {entity}?",
     "and its type": "What is the joint type of {entity}?",
@@ -277,9 +279,9 @@ class Conversation:
             else:
                 resolution, route, text = "CLARIFICATION", "CLARIFICATION", self._clarify()
         elif key in PROFILE_FOLLOWUPS or key in BODY_FOLLOWUPS or key in JOINT_FOLLOWUPS:
-            if f is not None and f.source == "PROFILE" and (key in PROFILE_FOLLOWUPS or key in BODY_FOLLOWUPS):
+            if f is not None and f.source == "PROFILE" and (key in PROFILE_FOLLOWUPS or key in PROFILE_BODY_FOLLOWUPS):
                 topic = PROFILE_FOLLOWUPS.get(key, "body")
-                if key not in BODY_FOLLOWUPS or f.topic in ("body", "identity", "all"):
+                if key not in PROFILE_BODY_FOLLOWUPS or f.topic in ("body", "identity", "all"):
                     prior, resolution, route = f, "CONTEXTUAL", "PROFILE"
                     result = self.runtime.self_knowledge(topic, self.language)
                     resolved = "profile-topic:" + topic
@@ -303,6 +305,7 @@ class Conversation:
         if not keep_focus:
             self.reset()
         reference = evidence_hash = topic = entity = None
+        source_kind = None
         source_refs = ()
         body = False
         new_source = None
@@ -314,9 +317,11 @@ class Conversation:
             text = profile_text(result, self.language)
             evidence_hash = result["report_sha256"]
             reference = result["source_root"]
+            source_kind = "PROFILE" if reference is not None else None
             topic = result["topic"]
             if result["reference_status"] == "SOURCE_INTEGRITY_VERIFIED":
                 if (result["context_revision"] != current["context_revision"]
+                        or result["source_root"] != current["source_root"]
                         or result["knowledge_revision"] != self.runtime.awareness_revision
                         or topic not in TOPICS):
                     raise ValueError("CONVERSATION_PROFILE_REVISION")
@@ -339,6 +344,7 @@ class Conversation:
             if self.runtime.resolver is not None:
                 text = ("[Corpus statico separato] " if it else "[Separate static corpus] ") + text
             reference = self.binding["corpus_sha256"]
+            source_kind = "CORPUS"
             evidence_hash = preview["preview_sha256"]
             source_refs = tuple((row["record_id"], row["source_sha256"]) for row in preview["evidence"])
             intent = preview["envelope"]["intent"]
@@ -355,12 +361,18 @@ class Conversation:
                         new_source, entity = "CORPUS", candidate
         elif route == "PROVENANCE":
             reference, evidence_hash, source_refs = prior.reference, prior.evidence_sha256, prior.source_refs
+            source_kind = prior.source
         elif text is None:
             text = ("Non dispongo di elementi sufficienti per rispondere a questa domanda."
                     if it else "I do not have enough grounded information to answer that question.")
+        if prior is not None and resolution == "CONTEXTUAL" and prior.source != source_kind:
+            raise ValueError("CONVERSATION_CROSS_SOURCE_REFERENCE")
         after = self.runtime.recheck()
         if after["context_revision"] != current["context_revision"]:
             raise ValueError("CONVERSATION_CONTEXT_CHANGED")
+        now = self._now()
+        if prior is not None and now >= prior.expires_ns:
+            raise ValueError("CONVERSATION_FOCUS_EXPIRED")
         # No authority or source fact is promoted by the conversation envelope.
         reply = {
             "schema": "cog-conversation-preview-v1-candidate",
@@ -368,7 +380,7 @@ class Conversation:
             "question_sha256": digest_question(question), "resolution": resolution,
             "resolved_question_sha256": digest_question(resolved) if resolved is not None else None,
             "prior_reply_sha256": prior.reply_sha256 if prior is not None else None,
-            "route": route, "reference": reference,
+            "route": route, "source_kind": source_kind, "reference": reference,
             "evidence_sha256": evidence_hash, "source_refs": [list(x) for x in source_refs],
             "context_revision": current["context_revision"],
             "knowledge_revision": self.runtime.awareness_revision,
@@ -383,7 +395,7 @@ class Conversation:
         if new_source is not None:
             self._focus = Focus(new_source, topic, entity, body, reference, source_refs,
                                 evidence_hash, reply["reply_sha256"], current["context_revision"],
-                                self.runtime.awareness_revision, self._now() + TTL_NS)
+                                self.runtime.awareness_revision, now + TTL_NS)
         return reply, result
 
 
@@ -405,6 +417,13 @@ def run_dialogue(conversation, *, diagnostics=False, stopped=lambda: False):
                 print("Contesto conversazionale azzerato." if it else "Conversational context cleared.")
                 continue
             if not question:
+                continue
+            try:
+                question_key(question)
+            except ValueError:
+                conversation.reset()
+                print("Domanda non valida. Riformulala in una frase breve."
+                      if it else "Invalid question. Please use a short sentence.")
                 continue
             reply, result = conversation.turn(question)
             print("\nCognition > " + reply["text"], flush=True)
