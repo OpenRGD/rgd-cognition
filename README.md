@@ -1,5 +1,15 @@
 # OpenRGD Cognition
 
+## COG-AI-01C.3 conversation candidate
+
+`rgd-cognition converse --context-profile-root /approved/source --context-source-root sha256:REVIEWED_ROOT`
+uses the existing local runtime and verified profile; no Qdrant or model needed.
+`rgd-cognition knowledge play` uses the same conversational adapter for the existing
+static corpus. One short-lived typed focus enables bounded follow-ups and evidence
+explanations. `/reset` clears it. Ordinary direct provider opt-in remains unchanged;
+context-resolved follow-ups and supplied-profile conversation stay local.
+[Scope and acceptance](docs/COG-AI-01C3-CONVERSATION.md).
+
 ## COG-AI-01C.2 profile awareness candidate
 
 `rgd-cognition self-knowledge --help` reads an explicitly supplied, independently

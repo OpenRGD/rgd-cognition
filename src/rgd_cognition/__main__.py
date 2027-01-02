@@ -27,12 +27,25 @@ def main(argv=None) -> int:
     add_context_arguments(status)
     sub.add_parser("knowledge", help="existing reviewed static knowledge playground")
     sub.add_parser("profile", help="existing Core-backed local source inspection")
+    chat = sub.add_parser("converse", help="local conversation over the supplied profile; no Qdrant or provider")
+    add_context_arguments(chat)
+    chat.add_argument("--language", choices=("it", "en"), default="it")
+    chat.add_argument("--diagnostics", action="store_true", help="show current reply and evidence receipts")
     self_view = sub.add_parser("self-knowledge", help="local profile declarations and limits")
     add_context_arguments(self_view)
     self_view.add_argument("--topic", choices=TOPICS, default="all")
     self_view.add_argument("--language", choices=("it", "en"), default="it")
     self_view.add_argument("--json", action="store_true", help="local evidence and source commitments")
     args = parser.parse_args(argsv)
+    if args.command == "converse":
+        from .conversation import Conversation, run_dialogue
+        try:
+            with LocalSession.from_args(args) as runtime:
+                run_dialogue(Conversation(runtime, args.language), diagnostics=args.diagnostics)
+            return 0
+        except (ValueError, RuntimeError, TypeError, OSError):
+            print(json.dumps({"status": "HOLD", "reason": "LOCAL_CONVERSATION_UNAVAILABLE"}))
+            return 2
     if args.command == "self-knowledge":
         try:
             with LocalSession.from_args(args) as runtime:

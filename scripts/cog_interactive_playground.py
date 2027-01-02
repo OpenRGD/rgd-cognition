@@ -249,6 +249,7 @@ def local_or_knowledge(runtime, session, question, approve, transport=None):
 
 def play(args):
     from rgd_cognition.local_session import LocalSession
+    from rgd_cognition.conversation import Conversation, run_dialogue
     # No key read or remote call on deterministic-only mode.
     key=None
     # C.2 local disclosure has no provider egress; keep C.1's unbound BYOK path.
@@ -270,33 +271,11 @@ def play(args):
         session=Playground(binding,view,fetch,recheck_both,root,args.language,
                            args.max_astra_calls if args.allow_astra else 0)
         print("Cognition Playground — dichiarazioni statiche, nessuna azione, nessuna osservazione live.")
-        print("Scrivi /exit per terminare. Ogni domanda è indipendente; le anteprime non sono risposte ammesse.")
         if runtime.resolver is not None:
             print("Profilo fornito verificato nei contenuti; corpus statico separato, non associato alla sua identità. Provider disabilitato.")
-        while not session.stopped:
-            try:question=input("\nTu > ").strip()
-            except (EOFError,KeyboardInterrupt):break
-            if question=="/exit":break
-            if not question:continue
-            try:
-                kind,result=local_or_knowledge(runtime,session,question,approve,transport)
-                if kind=="PROFILE":
-                    print("\nCognition > "+result["text"])
-                    if args.diagnostics:print_result(result)
-                    continue
-                if kind=="LOCAL":
-                    print("\nCognition > "+result["proposal"]["response_text"])
-                    if args.diagnostics:
-                        print_result(result)
-                        print_result(runtime.status())
-                    continue
-            except (LabError,ValueError,TypeError) as e:
-                print(json.dumps({"status":"HOLD","reason":runner.error_code(e)}))
-                if runtime.closed:break
-                continue
-            prefix="[Corpus statico separato] " if runtime.resolver is not None else ""
-            print("\nCognition > "+prefix+result["preview"]["text"])
-            if args.diagnostics:print_result(result)
+        dialogue=Conversation(runtime,args.language,binding=binding,source_check=recheck_both,
+                              route=lambda q,allow:local_or_knowledge(runtime,session,q,approve,transport if allow else None))
+        run_dialogue(dialogue,diagnostics=args.diagnostics,stopped=lambda:session.stopped)
         if session.stopped:print("STOP: esito provider incerto. Nessuna altra chiamata in questa sessione.")
     print("Sessione locale: "+str(root))
 
@@ -350,7 +329,36 @@ def smoke(model_dir):
                 require(f["preview"]["status"]=="ABSTAIN" and not f["provider_attempted"],"FOREIGN_BOUNDARY")
                 require(all(not x["preview"]["may_actuate"] and not x["preview"]["answer_admitted"]
                             and not x["preview"]["automatic_readback"] for x in (a,b,c,e,f)),"AUTHORITY_BOUNDARY")
-                return {"status":"PASS_INTERACTIVE_SYNTHETIC_SOURCE","turns":6,"actual_qdrant_queries":5,
+                # Reuse the same actual E5/Qdrant fixture and the same CLI adapter.
+                from rgd_cognition.conversation import Conversation
+                before=len(calls)
+                dialogue=Conversation(runtime,binding=binding,source_check=runtime.recheck,
+                                      route=lambda q,allow:local_or_knowledge(runtime,s,q,lambda *_:True,fake if allow else None))
+                first,first_raw=dialogue.turn("Quante articolazioni hai?")
+                require(first["route"]=="KNOWLEDGE" and first_raw["preview"]["status"]==STATIC_DISPOSITION,
+                        "C3_FIRST_GROUNDED_TURN")
+                links,links_raw=dialogue.turn("E i link?")
+                require(links["resolution"]=="CONTEXTUAL" and links["prior_reply_sha256"]==first["reply_sha256"]
+                        and links_raw["preview"]["evidence"][0]["facts"]["declared_link_count"]==8
+                        and not links["provider_attempted"],"C3_BODY_FOLLOWUP")
+                why,_=dialogue.turn("Come lo sai?")
+                require(why["resolution"]=="SOURCE_EXPLANATION" and why["prior_reply_sha256"]==links["reply_sha256"]
+                        and why["source_refs"]==links["source_refs"],"C3_PROVENANCE")
+                joint,joint_raw=dialogue.turn("What type of joint is elbow_flex?")
+                require(joint_raw["preview"]["status"]==STATIC_DISPOSITION
+                        and joint_raw["preview"]["envelope"]["intent"]["entities"]==["elbow_flex"],
+                        "C3_SINGLE_JOINT_FOCUS")
+                pose,pose_raw=dialogue.turn("And its current position?")
+                require(pose["resolution"]=="CONTEXTUAL" and pose["prior_reply_sha256"]==joint["reply_sha256"]
+                        and pose_raw["preview"]["status"]=="OWNER_EVIDENCE_REQUIRED"
+                        and not pose_raw["preview"]["evidence"] and not pose["provider_attempted"],
+                        "C3_CURRENT_OWNER_BOUNDARY")
+                ambiguous,_=dialogue.turn("And its type?")
+                require(ambiguous["resolution"]=="CLARIFICATION" and len(calls)==before,
+                        "C3_OWNER_TURN_CLEARS_FOCUS")
+                dialogue.close()
+                return {"status":"PASS_INTERACTIVE_SYNTHETIC_SOURCE","turns":6,"actual_qdrant_queries":9,
+                        "c3_conversation_turns":6,"c3_contextual_queries":2,"c3_extra_external_calls":0,
                         "local_identity":identity["proposal"]["response_code"],
                         "fabricated_provider_calls":len(calls),"external_calls":0,
                         "local_static":a["preview"]["text"],"model_static":e["preview"]["text"],

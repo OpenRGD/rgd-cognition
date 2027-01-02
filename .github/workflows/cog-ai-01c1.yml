@@ -118,6 +118,13 @@ jobs:
           cd "$RUNNER_TEMP"
           env -u PYTHONPATH -u OPENAI_API_KEY C2_EXPORT_ROOT="$RUNNER_TEMP/c2-export" C2_CORE_CHECKOUT="$C1_CHECKOUT/.upstream/core" \
             "$RUNNER_TEMP/c1-env/bin/python" -I -m unittest discover -s "$C1_CHECKOUT/tests_c2" -v 2>&1 | tee "$RUNNER_TEMP/c1-report/c2-profile-acceptance.log"
+      - name: C.3 installed foreground conversation
+        if: matrix.target == 'knowledge'
+        run: |
+          cd "$RUNNER_TEMP"
+          set -o pipefail
+          env -u PYTHONPATH -u OPENAI_API_KEY C2_EXPORT_ROOT="$RUNNER_TEMP/c2-export" \
+            "$RUNNER_TEMP/c1-env/bin/python" -I -m unittest discover -s "$C1_CHECKOUT/tests_c3" -v 2>&1 | tee "$RUNNER_TEMP/c1-report/c3-conversation-acceptance.log"
       - name: Stage reviewed model and Qdrant image
         if: matrix.target == 'knowledge'
         run: |
